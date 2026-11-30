@@ -1,0 +1,32 @@
+name: Баг
+description: Что-то работает не так
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: Что случилось
+      description: Опиши, что пошло не так и что ты ожидал(а)
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Как повторить
+      placeholder: "1. Открыть… 2. Нажать… 3. …"
+  - type: input
+    id: version
+    attributes:
+      label: Версия приложения
+      description: Внизу в настройках
+      placeholder: "0.6.0"
+  - type: input
+    id: phone
+    attributes:
+      label: Телефон и Android
+      placeholder: "Samsung A54, One UI 6"
+  - type: textarea
+    id: shot
+    attributes:
+      label: Скриншот
+      description: Можно перетащить картинку сюда

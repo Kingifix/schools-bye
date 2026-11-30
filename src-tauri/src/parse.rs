@@ -138,6 +138,9 @@ pub struct LessonDetails {
     pub subject: Option<String>,
     pub mark: Option<String>,
     pub sections: Vec<DetailSection>,
+    /// "08:30" / "09:15" when the API tells when the lesson runs.
+    pub time_start: Option<String>,
+    pub time_end: Option<String>,
 }
 
 #[derive(Serialize, Debug, Clone, Default)]
@@ -605,12 +608,69 @@ fn api_lesson(number: &str, les: &Value) -> LessonDetails {
             sections.extend(section(k, v));
         }
     }
+    let (time_start, time_end) = lesson_times(les);
     LessonDetails {
         number: number.to_string(),
         subject: first_str(les, &["subject_short", "subject_name", "subject"]),
         mark: les.get("mark").and_then(str_of),
         sections,
+        time_start,
+        time_end,
     }
+}
+
+/// "8:30" / "08:30" / "08:30:00" -> "08:30"; anything else (dates, text) -> None.
+fn clock(s: &str) -> Option<String> {
+    let mut it = s.trim().split(':');
+    let h: u32 = it.next()?.trim().parse().ok()?;
+    let m: u32 = it.next()?.trim().parse().ok()?;
+    if let Some(sec) = it.next() {
+        sec.trim().split('.').next()?.parse::<u32>().ok()?;
+    }
+    if it.next().is_some() || h > 23 || m > 59 {
+        return None;
+    }
+    Some(format!("{h:02}:{m:02}"))
+}
+
+/// Lesson start / end from whatever the API calls them: `start`/`end` strings, nested
+/// `time: {start, end}`, or one string "08:30 - 09:15". Dates ("2026-10-12 10:15") are ignored.
+fn lesson_times(les: &Value) -> (Option<String>, Option<String>) {
+    fn walk(v: &Value, key: &str, depth: usize, start: &mut Option<String>, end: &mut Option<String>) {
+        if depth > 3 {
+            return;
+        }
+        match v {
+            Value::Object(o) => {
+                for (k, x) in o {
+                    walk(x, &k.to_lowercase(), depth + 1, start, end);
+                }
+            }
+            Value::String(t) => {
+                if key.contains("creat") || key.contains("updat") || key.contains("date") {
+                    return;
+                }
+                let parts: Vec<&str> = t.split(|c| c == '-' || c == '–' || c == '—').collect();
+                if parts.len() == 2 {
+                    if let (Some(a), Some(b)) = (clock(parts[0]), clock(parts[1])) {
+                        start.get_or_insert(a);
+                        end.get_or_insert(b);
+                        return;
+                    }
+                }
+                let Some(c) = clock(t) else { return };
+                if key.contains("start") || key.contains("begin") || key.contains("from") {
+                    start.get_or_insert(c);
+                } else if key.contains("end") || key.contains("finish") || key.contains("to") {
+                    end.get_or_insert(c);
+                }
+            }
+            _ => {}
+        }
+    }
+    let (mut start, mut end) = (None, None);
+    walk(les, "", 0, &mut start, &mut end);
+    (start, end)
 }
 
 /// Parses `/v3/subdomain-api/pupil/{id}/daybook/week/{monday}`:

@@ -510,6 +510,33 @@ async fn fetch_lesson_details(
     Ok(DetailsResponse { days: parse::parse_api_week(&json), monday })
 }
 
+/// Debug: raw API answer for one lesson of the current week (to see which fields exist).
+#[tauri::command]
+async fn debug_api(state: tauri::State<'_, AppState>) -> Result<String, String> {
+    let s = state.session()?;
+    let token = s.api_token.clone().ok_or(NO_API_TOKEN)?;
+    let monday = parse::current_monday();
+    let path = format!("/v3/subdomain-api/pupil/{}/daybook/week/{monday}", s.pupil_id);
+    let json = api_request(&state.client, &path, Some(&token), None).await?;
+    let mut out = serde_json::Map::new();
+    if let Some(days) = json.as_object() {
+        out.insert("_keys".into(), serde_json::Value::from(days.keys().cloned().collect::<Vec<_>>()));
+        for (date, day) in days {
+            let Some(first) = day.get("lessons").and_then(|l| l.as_object()).and_then(|l| l.iter().next()) else { continue };
+            let mut dv = day.clone();
+            if let Some(o) = dv.as_object_mut() {
+                let mut one = serde_json::Map::new();
+                one.insert(first.0.clone(), first.1.clone());
+                o.insert("lessons".into(), serde_json::Value::Object(one));
+            }
+            out.insert(date.clone(), dv);
+            break;
+        }
+    }
+    let text = serde_json::to_string_pretty(&out).unwrap_or_default();
+    Ok(text.chars().take(7000).collect())
+}
+
 // --- NEW MARKS ---
 
 /// The site's "Новые отметки" popup. Called after the week has loaded (never in parallel with it).
@@ -1015,7 +1042,13 @@ async fn crawl_quarter(
     let landing = parse::parse_week(&landing_html, &s.domain);
     let landing_id = landing_week_id(&landing);
     let mut visited: Vec<String> = landing_id.iter().cloned().collect();
-    data.add(parse::week_marks(&landing), parse::week_lessons(&landing));
+    // Weeks are collected in crawl order (landing, back, forward) but must be added in date order,
+    // otherwise marks of a subject end up jumbled.
+    let mut pieces: Vec<(String, Vec<(String, Vec<u8>)>, Vec<(String, u8)>)> = vec![(
+        landing_id.clone().unwrap_or_else(parse::current_monday),
+        parse::week_marks(&landing),
+        parse::week_lessons(&landing),
+    )];
     let mut fetched = 1;
     let _ = app.emit("final-progress", Progress { quarter: index, weeks: fetched, label: landing.current_week_label.clone() });
 
@@ -1055,9 +1088,13 @@ async fn crawl_quarter(
                     }
                 }
             };
-            data.add(week.marks, week.lessons);
+            pieces.push((week_id.clone(), week.marks, week.lessons));
             cursor = if backwards { week.prev } else { week.next };
         }
+    }
+    pieces.sort_by(|a, b| a.0.cmp(&b.0));
+    for (_, marks, lessons) in pieces {
+        data.add(marks, lessons);
     }
     persist_weeks(app, state);
     Ok(data)
@@ -1292,7 +1329,6 @@ async fn fetch_final(
             }
         }
     }
-    rows.retain(|r| r.quarters.iter().any(|c| c.value.is_some()) || r.year.value.is_some());
     rows.sort_by(|a, b| a.subject.to_lowercase().cmp(&b.subject.to_lowercase()));
 
     // 5. Current quarter: every mark per subject; half-year subjects also get the marks of
@@ -1301,10 +1337,9 @@ async fn fetch_final(
         let cur = data[ci].clone().unwrap_or_default();
         let prev_data = if ci % 2 == 1 { data[ci - 1].as_ref() } else { None };
         let mut names: Vec<String> = cur.marks.iter().map(|(s, _)| s.clone()).collect();
-        // Half-year subjects with marks only in the previous quarter so far.
+        // Every subject that had lessons this quarter, even with no marks yet.
         for (s, _) in cur.weekly.iter().flatten() {
-            let has_prev = prev_data.is_some_and(|d| !d.marks_of(s).is_empty());
-            if has_prev && !names.iter().any(|n| n == s || parse::same_subject(n, s)) {
+            if !names.iter().any(|n| n == s || parse::same_subject(n, s)) {
                 names.push(s.clone());
             }
         }
@@ -1325,7 +1360,6 @@ async fn fetch_final(
                 let avg = if all.is_empty() { 0.0 } else { all.iter().map(|&m| m as f32).sum::<f32>() / all.len() as f32 };
                 SubjectMarks { subject, marks, prev, half, avg }
             })
-            .filter(|s| !s.marks.is_empty() || !s.prev.is_empty())
             .collect();
         subjects.sort_by(|a, b| a.subject.to_lowercase().cmp(&b.subject.to_lowercase()));
         CurrentQuarter { index: ci, label: quarters[ci].label.clone(), subjects }
@@ -1378,6 +1412,7 @@ pub fn run() {
             fetch_attachments,
             open_attachment,
             fetch_lesson_details,
+            debug_api,
             fetch_new_marks,
             check_update,
             install_update,

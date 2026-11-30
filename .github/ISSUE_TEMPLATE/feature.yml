@@ -1,0 +1,21 @@
+name: Фича
+description: Идея, чего не хватает в приложении
+labels: [enhancement]
+body:
+  - type: textarea
+    id: idea
+    attributes:
+      label: Что добавить
+      description: Коротко опиши идею
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Зачем это нужно
+      description: В какой ситуации это пригодится
+  - type: textarea
+    id: how
+    attributes:
+      label: Как ты это представляешь
+      description: Где кнопка, как выглядит. Можно набросок или скриншот

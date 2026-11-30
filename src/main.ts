@@ -53,6 +53,8 @@ interface LessonDetails {
   subject: string | null;
   mark: string | null;
   sections: DetailSection[];
+  time_start: string | null;
+  time_end: string | null;
 }
 
 interface DetailsResponse {
@@ -101,7 +103,30 @@ interface FinalReport {
   current: { index: number; label: string; subjects: SubjectMarks[] } | null;
 }
 
-type View = { kind: "chapter"; index: number } | { kind: "final" };
+type View = { kind: "chapter"; index: number } | { kind: "final" } | { kind: "chrono" };
+
+interface ManualMark {
+  id: string;
+  subject: string;
+  /** Lesson date, YYYY-MM-DD. */
+  iso: string;
+  number: number;
+  value: number;
+  /** Quarter index. */
+  q: number;
+  /** How many real marks of the subject came before it (keeps the order without dates). */
+  pos: number;
+}
+
+interface Item {
+  v: number;
+  prev?: boolean;
+  manual?: string;
+}
+
+interface SubjView extends SubjectMarks {
+  items: Item[];
+}
 
 // ---------- helpers ----------
 
@@ -134,7 +159,54 @@ const store = {
 
 /** Short display name: "Физическая культура(Плавание)" → "Плавание", "Физ. к. и зд." → "Физ. к.",
  *  "Ист. Бел. в кон. всем. ист." → "Ист. Бел.". Data keeps the original name. */
+interface NativeBridge {
+  setLightBars(light: boolean): void;
+  tick(level: number): void;
+  thud(level: number): void;
+  askNotifications(): void;
+  canNotify(): boolean;
+  openNotificationSettings(): void;
+  testNotify(title: string, text: string): string;
+  canExact(): boolean;
+  openExactSettings(): void;
+  openBatterySettings(): void;
+  schedule(json: string): void;
+  cancelAll(): void;
+}
+const native = () => (window as unknown as { AndroidNative?: NativeBridge }).AndroidNative;
+
+/** Soft haptic feedback: tick for taps, thud for long presses. */
+let hapticLevel: number = store.get<number>("haptic") ?? 2; // 0 off, 1 soft, 2 strong
+function haptic(kind: "tick" | "thud" = "tick") {
+  if (hapticLevel <= 0) return;
+  const n = native();
+  if (n) {
+    if (kind === "tick") n.tick(hapticLevel);
+    else n.thud(hapticLevel);
+  } else navigator.vibrate?.(kind === "tick" ? 12 : 30);
+}
+document.addEventListener(
+  "click",
+  (e) => {
+    const el = (e.target as HTMLElement).closest<HTMLElement>("button, [data-url], .lesson, .chrono-mark, .menu-item, a.hw-link");
+    if (el && !(el as HTMLButtonElement).disabled) haptic();
+  },
+  true,
+);
+
+/** Full subject names -> the short name used in the final table ("История Беларуси…" -> "Ист. Бел. в кон. всем. ист."). */
+const fullToShort = new Map<string, string>();
+function indexAliases(report: FinalReport) {
+  for (const r of report.rows) if (r.full && r.full !== r.subject) fullToShort.set(r.full, r.subject);
+}
+
 function shortSubject(name: string): string {
+  for (const [full, short] of fullToShort) {
+    if (full === name || sameSubject(full, name)) {
+      name = short;
+      break;
+    }
+  }
   const paren = name.match(/\(\s*([^)]+?)\s*\)/);
   if (paren) return paren[1].charAt(0).toUpperCase() + paren[1].slice(1);
   if (/^физ(ическая)?\.?\s*к(ульт|\.)/i.test(name)) return "Физ. к.";
@@ -198,6 +270,109 @@ function handleError(e: unknown) {
   }
 }
 
+// ---------- themes ----------
+
+interface Theme {
+  id: string;
+  name: string;
+  scheme: "dark" | "light";
+  vars: Record<string, string>;
+  builtin?: boolean;
+}
+
+/** Variables a theme may override (unknown keys in imported JSON are ignored). */
+const THEME_KEYS = [
+  "--background", "--foreground", "--card", "--card-2", "--muted-foreground", "--border", "--accent",
+  "--red-bg", "--red-fg", "--yellow-bg", "--yellow-fg", "--green-bg", "--green-fg",
+  "--danger", "--thumb", "--scrim", "--day-marker",
+];
+
+/** What the default dark theme looks like (hex approximations, for previews and the editor). */
+const DARK_BASE: Record<string, string> = {
+  "--background": "#0a0a0a", "--foreground": "#fafafa", "--card": "#171717", "--muted-foreground": "#a1a1a1",
+  "--accent": "#6ea8fe", "--red-fg": "#ff8a80", "--yellow-fg": "#ffd36e", "--green-fg": "#8fe0a0",
+};
+const LIGHT_BASE: Record<string, string> = {
+  "--background": "#f4f4f6", "--foreground": "#17171a", "--card": "#ffffff", "--muted-foreground": "#6a6a74",
+  "--accent": "#2563eb", "--red-fg": "#c62a2f", "--yellow-fg": "#9a6700", "--green-fg": "#1a7f4b",
+};
+
+const BUILTIN_THEMES: Theme[] = [
+  { id: "default", name: "Текущая", scheme: "dark", vars: {}, builtin: true },
+  { id: "oled", name: "OLED", scheme: "dark", vars: { "--background": "#000000" }, builtin: true },
+  {
+    id: "light",
+    name: "Светлая",
+    scheme: "light",
+    builtin: true,
+    vars: {
+      "--background": "#f4f4f6", "--foreground": "#17171a", "--card": "#ffffff", "--card-2": "#e8e8ee",
+      "--muted-foreground": "#6a6a74", "--border": "rgba(0, 0, 0, 0.1)", "--accent": "#2563eb",
+      "--red-bg": "rgba(229, 72, 77, 0.14)", "--red-fg": "#c62a2f",
+      "--yellow-bg": "rgba(245, 165, 36, 0.22)", "--yellow-fg": "#9a6700",
+      "--green-bg": "rgba(48, 164, 108, 0.16)", "--green-fg": "#1a7f4b",
+      "--danger": "#d92d20", "--thumb": "rgba(0, 0, 0, 0.3)", "--scrim": "rgba(0, 0, 0, 0.35)",
+      "--day-marker": "rgba(0, 0, 0, 0.7)",
+    },
+  },
+];
+
+let customThemes: Theme[] = store.get<Theme[]>("themes") ?? [];
+let themeId: string = store.get<string>("theme") ?? "default";
+const allThemes = () => [...BUILTIN_THEMES, ...customThemes];
+const currentTheme = () => allThemes().find((t) => t.id === themeId) ?? BUILTIN_THEMES[0];
+
+/** Valid, safe theme from untrusted JSON (name + vars); null if nothing usable. */
+function sanitizeTheme(raw: unknown): Omit<Theme, "id"> | null {
+  if (!raw || typeof raw !== "object") return null;
+  const o = raw as { name?: unknown; scheme?: unknown; vars?: unknown };
+  const name = typeof o.name === "string" ? o.name.trim().slice(0, 30) : "";
+  if (!name || !o.vars || typeof o.vars !== "object") return null;
+  const vars: Record<string, string> = {};
+  for (const [key, v] of Object.entries(o.vars as Record<string, unknown>)) {
+    const k = key.startsWith("--") ? key : `--${key}`;
+    if (!THEME_KEYS.includes(k) || typeof v !== "string") continue;
+    const val = v.trim();
+    if (val.length > 100 || !CSS.supports("color", val)) continue;
+    vars[k] = val;
+  }
+  if (!Object.keys(vars).length) return null;
+  return { name, scheme: o.scheme === "light" ? "light" : "dark", vars };
+}
+
+let appliedKeys: string[] = [];
+function applyTheme(t: Pick<Theme, "scheme" | "vars">) {
+  const root = document.documentElement;
+  for (const k of appliedKeys) root.style.removeProperty(k);
+  const vars = { ...t.vars, "--icon-filter": t.scheme === "light" ? "none" : "invert(1)" };
+  appliedKeys = Object.keys(vars);
+  for (const [k, v] of Object.entries(vars)) root.style.setProperty(k, v);
+  root.style.colorScheme = t.scheme;
+  native()?.setLightBars(t.scheme === "light");
+  document.querySelector('meta[name="theme-color"]')?.setAttribute("content", t.vars["--background"] ?? "#0f0f10");
+}
+
+function selectTheme(id: string) {
+  themeId = id;
+  store.set("theme", id);
+  applyTheme(currentTheme());
+}
+
+applyTheme(currentTheme());
+
+/** Any CSS color -> #rrggbb (for <input type=color>). */
+function toHex(css: string): string {
+  const c = document.createElement("canvas");
+  c.width = c.height = 1;
+  const g = c.getContext("2d");
+  if (!g) return "#000000";
+  g.fillStyle = "#000";
+  g.fillStyle = css;
+  g.fillRect(0, 0, 1, 1);
+  const [r, gr, b] = g.getImageData(0, 0, 1, 1).data;
+  return "#" + [r, gr, b].map((x) => x.toString(16).padStart(2, "0")).join("");
+}
+
 // ---------- state ----------
 
 let quarters: Quarter[] = store.get<Quarter[]>("quarters") ?? [];
@@ -231,7 +406,8 @@ function renderMenu() {
     `<button class="menu-item${view.kind === "final" ? " active" : ""}" data-final="1"><span>Итоги</span></button>`,
   );
   menu.innerHTML = items.join("");
-  $("view-label").textContent = view.kind === "final" ? "Итоги" : view.index >= 0 ? chapterLabel(view.index) : "Четверть";
+  $("view-label").textContent =
+    view.kind === "final" ? "Итоги" : view.kind === "chrono" ? "Хронология" : view.index >= 0 ? chapterLabel(view.index) : "Четверть";
 }
 
 function toggleMenu(open?: boolean) {
@@ -258,10 +434,12 @@ $("view-menu").addEventListener("click", (e) => {
 function setView(v: View) {
   view = v;
   const isFinal = v.kind === "final";
-  $("schedule-view").hidden = isFinal;
+  const isChrono = v.kind === "chrono";
+  $("schedule-view").hidden = isFinal || isChrono;
   $("final-view").hidden = !isFinal;
-  $("week-nav").classList.toggle("hidden", isFinal);
-  if (isFinal) window.scrollTo({ top: 0, behavior: "instant" });
+  $("chrono-view").hidden = !isChrono;
+  $("week-nav").classList.toggle("hidden", isFinal || isChrono);
+  if (isFinal || isChrono) window.scrollTo({ top: 0, behavior: "instant" });
   renderMenu();
 }
 
@@ -298,6 +476,7 @@ async function fetchWeek(
   opts: { keepScroll?: boolean; scrollToToday?: boolean; force?: boolean } = {},
 ) {
   const seq = ++requestSeq;
+  autoPending = autoscroll && !!opts.scrollToToday;
   const key = cacheKey(quarterId, weekId);
   const cached = weekCache.get(key);
   const scrollBefore = window.scrollY;
@@ -506,8 +685,10 @@ function readyDetails(): DetailsResponse | null {
 function applyNotes(det: DetailsResponse) {
   document.querySelectorAll<HTMLElement>(".lesson[data-day]").forEach((row) => {
     const entry = rowLessons.get(row);
-    if (!entry || row.querySelector(".note-badge")) return;
+    if (!entry) return;
     const info = findLessonDetails(det, entry.dayIndex, entry.day, entry.lesson);
+    if (info) applyTime(row, info);
+    if (row.querySelector(".note-badge")) return;
     const note = info?.sections.find((s) => s.key === "note");
     if (!note) return;
     const badge = document.createElement("span");
@@ -517,9 +698,24 @@ function applyNotes(det: DetailsResponse) {
   });
 }
 
+const hhmm = (t: string) => t.replace(/^0/, "");
+const toMin = (t: string) => Number(t.slice(0, 2)) * 60 + Number(t.slice(3, 5));
+
+/** Lesson time right after the subject name, small: "8:30–9:15". */
+function applyTime(row: HTMLElement, info: LessonDetails) {
+  if (!info.time_start || row.querySelector(".lesson-time")) return;
+  const span = document.createElement("span");
+  span.className = "lesson-time";
+  span.textContent = info.time_end ? `${hhmm(info.time_start)}–${hhmm(info.time_end)}` : hhmm(info.time_start);
+  row.querySelector(".lesson-subject")?.appendChild(span);
+  if (info.time_end) row.dataset.end = String(toMin(info.time_end));
+}
+
 async function markLessonsWithNotes() {
   const det = await currentDetails();
   if (det) applyNotes(det);
+  // The second API changes card heights (notes, times): re-align the auto-scroll.
+  if (det) alignSchedule();
 }
 
 const rowLessons = new WeakMap<HTMLElement, { day: Day; dayIndex: number; lesson: Lesson }>();
@@ -548,11 +744,16 @@ $("marks-btn").addEventListener("click", () => {
     `<div class="sheet-title">Новые отметки</div>` +
       newMarks
         .map(
-          (m, i) => `<div class="new-mark" data-url="${i}">
+          (m, i) => {
+            const iso = parseRuDate(m.date);
+            const mine = iso ? manualMarks.find((x) => x.iso === iso && isSame(x.subject, m.subject)) : undefined;
+            const warn = mine ? `<div class="sheet-sub manual-warn">Здесь у тебя стояла своя отметка ${mine.value}: теперь есть настоящая</div>` : "";
+            return `<div class="new-mark" data-url="${i}">
             <div class="new-mark-info"><div class="new-mark-subj">${escapeHtml(shortSubject(m.subject))}</div>
-            <div class="sheet-sub">${escapeHtml(m.date)}</div></div>
+            <div class="sheet-sub">${escapeHtml(m.date)}</div>${warn}</div>
             <div class="lesson-mark ${levelOfMark(m.value)}">${escapeHtml(m.value)}</div>
-          </div>`,
+          </div>`;
+          },
         )
         .join(""),
     (el) => {
@@ -625,19 +826,23 @@ function focusDay(f: typeof pendingFocus) {
   }
 }
 
-function goToMark(m: NewMark) {
-  const iso = parseRuDate(m.date);
-  if (!iso) return toast("Не понял дату отметки");
-  pendingFocus = { dom: Number(iso.slice(8, 10)), subject: m.subject, value: m.value };
-  setView({ kind: "chapter", index: view.kind === "chapter" ? view.index : -1 });
-  const monday = mondayOf(iso);
-  if (monday === currentWeekId) {
+function jumpToDay(quarterId: string | null, weekId: string, dom: number, subject: string, value: string) {
+  pendingFocus = { dom, subject, value };
+  const qi = quarters.findIndex((q) => q.id === quarterId);
+  setView({ kind: "chapter", index: qi >= 0 ? qi : view.kind === "chapter" ? view.index : -1 });
+  if (weekId === currentWeekId) {
     focusDay(pendingFocus);
     pendingFocus = null;
     return;
   }
+  fetchWeek(quarterId, weekId);
+}
+
+function goToMark(m: NewMark) {
+  const iso = parseRuDate(m.date);
+  if (!iso) return toast("Не понял дату отметки");
   const quarterId = quarters.find((q) => q.is_current)?.id ?? currentQuarterId;
-  fetchWeek(quarterId, monday);
+  jumpToDay(quarterId, mondayOf(iso), Number(iso.slice(8, 10)), m.subject, m.value);
 }
 
 function applyWeek(res: ScheduleResponse, isLanding: boolean, keepScroll: number | null, scrollToToday: boolean) {
@@ -645,6 +850,8 @@ function applyWeek(res: ScheduleResponse, isLanding: boolean, keepScroll: number
   currentWeekId = res.week_id;
   currentIsLanding = isLanding;
   if (view.kind === "chapter" && view.index < 0) syncChapterFromQuarter();
+  shownWeekId = res.week_id ?? (isLanding ? mondayOf(todayIso()) : null);
+  shownNextWeekId = res.next_week_id;
 
   renderSchedule(res.days, keepScroll === null && scrollToToday);
 
@@ -652,10 +859,20 @@ function applyWeek(res: ScheduleResponse, isLanding: boolean, keepScroll: number
   const next = $<HTMLButtonElement>("next-week");
   prev.disabled = !res.prev_week_id;
   next.disabled = !res.next_week_id;
-  prev.onclick = () => res.prev_week_id && fetchWeek(res.quarter_id, res.prev_week_id);
-  next.onclick = () => res.next_week_id && fetchWeek(res.quarter_id, res.next_week_id);
+  prev.onclick = () => {
+    if (!res.prev_week_id) return;
+    weekToast(res.prev_week_id);
+    fetchWeek(res.quarter_id, res.prev_week_id);
+  };
+  next.onclick = () => {
+    if (!res.next_week_id) return;
+    weekToast(res.next_week_id);
+    fetchWeek(res.quarter_id, res.next_week_id);
+  };
 
-  if (keepScroll !== null) {
+  if (autoPending) {
+    requestAnimationFrame(alignSchedule);
+  } else if (keepScroll !== null) {
     requestAnimationFrame(() => window.scrollTo({ top: keepScroll, behavior: "instant" }));
   } else if (!scrollToToday) {
     window.scrollTo({ top: 0, behavior: "instant" });
@@ -680,11 +897,116 @@ function isToday(day: Day): boolean {
 }
 
 let shownDays: Day[] | null = null;
+let shownWeekId: string | null = null;
+let shownNextWeekId: string | null = null;
+
+const pad2 = (n: number) => String(n).padStart(2, "0");
+function todayIso(): string {
+  const n = new Date();
+  return `${n.getFullYear()}-${pad2(n.getMonth() + 1)}-${pad2(n.getDate())}`;
+}
+
+/** "2026-12-07" -> "7.12–13.12" (Monday to Sunday). */
+function weekRange(monday: string): string {
+  const fmt = (iso: string) => `${Number(iso.slice(8, 10))}.${Number(iso.slice(5, 7))}`;
+  return `${fmt(monday)}–${fmt(isoAddDays(monday, 6))}`;
+}
+
+let weekToastTimer: number | undefined;
+function weekToast(monday: string) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(monday)) return;
+  const t = $("week-toast");
+  t.textContent = weekRange(monday);
+  t.classList.add("show");
+  clearTimeout(weekToastTimer);
+  weekToastTimer = window.setTimeout(() => t.classList.remove("show"), 1800);
+}
+
+/** ISO date of a rendered day (the page shows "7.12"). */
+function isoOfDay(day: Day, dayIndex: number, weekId: string | null = shownWeekId): string | null {
+  if (!weekId) return null;
+  const m = day.date.match(/(\d{1,2})\.(\d{1,2})/);
+  if (!m) {
+    const wd = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"].findIndex((p) => day.day_of_week.toLowerCase().startsWith(p));
+    return isoAddDays(weekId, wd >= 0 ? wd : dayIndex);
+  }
+  let y = Number(weekId.slice(0, 4));
+  const mo = Number(m[2]);
+  if (mo < Number(weekId.slice(5, 7)) - 6) y++;
+  return `${y}-${pad2(mo)}-${pad2(Number(m[1]))}`;
+}
+
+// ---------- auto-scroll ----------
+
+let autoscroll = store.get<boolean>("autoscroll") ?? true;
+/** True from opening a week until the user touches the screen: layout changes re-align the position. */
+let autoPending = false;
+for (const ev of ["touchstart", "pointerdown", "wheel", "keydown"]) {
+  document.addEventListener(ev, () => (autoPending = false), { capture: true, passive: true });
+}
+
+interface DayEls {
+  day: Day;
+  dayIndex: number;
+  header: HTMLElement;
+  rows: HTMLElement[];
+}
+let dayEls: DayEls[] = [];
+
+/** When the lesson ends (minutes). Without API times: 8:30 start, 55-minute step. */
+function lessonEnd(row: HTMLElement): number {
+  const e = Number(row.dataset.end);
+  if (e) return e;
+  const n = rowLessons.get(row)?.lesson.number ?? 1;
+  return 510 + (n - 1) * 55 + 45;
+}
+
+/**
+ * Current / next lesson goes to the top; after the last lesson — the next school day
+ * (after the last day of the week — the next week).
+ */
+function alignSchedule() {
+  if (!autoPending || view.kind !== "chapter" || !dayEls.length) return;
+  const headerH = $("app-header").offsetHeight;
+  const goTo = (el: HTMLElement | null) =>
+    window.scrollTo({ top: el ? el.getBoundingClientRect().top + window.scrollY - headerH : 0, behavior: "instant" });
+  const today = todayIso();
+  const now = new Date();
+  const nowMin = now.getHours() * 60 + now.getMinutes();
+  const isos = dayEls.map((d) => isoOfDay(d.day, d.dayIndex));
+
+  let target: HTMLElement | null = null;
+  const idx = isos.indexOf(today);
+  if (idx >= 0) {
+    const d = dayEls[idx];
+    const next = d.rows.find((r) => lessonEnd(r) > nowMin);
+    target = next ? (next === d.rows[0] ? d.header : next) : (dayEls[idx + 1]?.header ?? null);
+  } else {
+    const fut = isos.findIndex((i) => i !== null && i > today);
+    if (fut >= 0) target = dayEls[fut].header;
+  }
+  const isCurrentWeek = !!shownWeekId && mondayOf(today) === shownWeekId;
+  if (!target && isCurrentWeek && shownNextWeekId) {
+    weekToast(shownNextWeekId);
+    fetchWeek(currentQuarterId, shownNextWeekId, { scrollToToday: true });
+    return;
+  }
+  goTo(target);
+}
+
 function renderSchedule(days: Day[], scrollToToday: boolean) {
   shownDays = days;
+  dayEls = [];
   const container = $("schedule");
   const frag = document.createDocumentFragment();
   let todayHeader: HTMLElement | null = null;
+
+  if (shownWeekId) {
+    const label = document.createElement("div");
+    label.className = "week-label";
+    label.textContent = `Неделя ${weekRange(shownWeekId)}`;
+    frag.appendChild(label);
+  }
 
   for (const [dayIndex, day] of days.entries()) {
     if (day.lessons.length === 0) continue;
@@ -699,9 +1021,12 @@ function renderSchedule(days: Day[], scrollToToday: boolean) {
       todayHeader = header;
     }
     frag.appendChild(header);
+    const els: DayEls = { day, dayIndex, header, rows: [] };
+    dayEls.push(els);
 
     for (const lesson of day.lessons) {
       const row = document.createElement("div");
+      els.rows.push(row);
       row.className = "lesson";
       row.dataset.day = String(dayIndex);
       rowLessons.set(row, { day, dayIndex, lesson });
@@ -765,7 +1090,7 @@ function renderSchedule(days: Day[], scrollToToday: boolean) {
   void container.offsetWidth;
   container.classList.add("fade-in");
 
-  if (scrollToToday) {
+  if (scrollToToday && !autoPending) {
     const headerH = $("app-header").offsetHeight;
     const top = todayHeader ? todayHeader.getBoundingClientRect().top + window.scrollY - headerH : 0;
     window.scrollTo({ top, behavior: "instant" });
@@ -798,7 +1123,7 @@ function onLongPress(el: HTMLElement, cb: (target: HTMLElement) => void, selecto
     cancel();
     timer = window.setTimeout(() => {
       fired = true;
-      navigator.vibrate?.(30);
+      haptic("thud");
       cb(target);
     }, 500);
   });
@@ -839,6 +1164,11 @@ function openSheet(html: string, onClick?: (el: HTMLElement) => void) {
 }
 function closeSheet() {
   document.body.classList.remove("sheet-open");
+  if (draftActive) {
+    draftActive = false;
+    draftBuild = null;
+    applyTheme(currentTheme());
+  }
 }
 $("sheet-backdrop").addEventListener("click", closeSheet);
 // Long press on a file in the sheet → share it.
@@ -889,6 +1219,7 @@ async function showAttachments(url: string, share = false) {
 
 let finalLoading = false;
 let lastReport: FinalReport | null = store.get<FinalReport>("last-final");
+if (lastReport) indexAliases(lastReport);
 
 const halvesOf = (r: FinalRow): [boolean, boolean] => r.halves ?? [!!r.half, !!r.half];
 
@@ -996,10 +1327,10 @@ function planChips(marks: number[]): string {
     .join("");
 }
 
-const allMarks = (s: SubjectMarks) => [...(s.prev ?? []), ...s.marks];
+const allMarks = (s: SubjView) => s.items.map((i) => i.v);
 const sumOf = (a: number[]) => a.reduce((x, y) => x + y, 0);
 
-function goalHint(s: SubjectMarks, i: number): string {
+function goalHint(s: SubjView, i: number): string {
   const goal = goalOf(s.subject);
   if (goal === null) return "";
   const all = allMarks(s);
@@ -1041,7 +1372,7 @@ function chooseGoal() {
   );
 }
 
-function chooseSubjectGoal(s: SubjectMarks) {
+function chooseSubjectGoal(s: SubjView) {
   const own = s.subject in subjectGoals;
   const cur = goalOf(s.subject);
   const opts = [10, 9, 8, 7, 6, 5, 4]
@@ -1064,7 +1395,7 @@ function chooseSubjectGoal(s: SubjectMarks) {
   );
 }
 
-function showGoalDetails(s: SubjectMarks) {
+function showGoalDetails(s: SubjView) {
   const g = goalOf(s.subject);
   if (g === null) return;
   const all = allMarks(s);
@@ -1121,71 +1452,331 @@ function showGoalDetails(s: SubjectMarks) {
 
 $("final-goal").addEventListener("click", chooseGoal);
 $("current-wrap").addEventListener("click", (e) => {
-  const btn = (e.target as HTMLElement).closest<HTMLElement>(".goal-hint");
-  const s = btn && lastReport?.current?.subjects[Number(btn.dataset.goal)];
+  const target = e.target as HTMLElement;
+  const manual = target.closest<HTMLElement>(".cur-mark.manual");
+  if (manual?.dataset.manual) return editManual(manual.dataset.manual);
+  const btn = target.closest<HTMLElement>(".goal-hint");
+  const s = btn && lastReport && viewSubjects(lastReport)[Number(btn.dataset.goal)];
   if (s) showGoalDetails(s);
 });
-// Long press on a subject (its marks or the hint) → its own goal.
+// Long press on a subject (its marks or the hint) → menu: own goal / hide.
 onLongPress(
   $("current-wrap"),
   (row) => {
-    const s = lastReport?.current?.subjects[Number(row.dataset.i)];
-    if (s) chooseSubjectGoal(s);
+    const s = lastReport && viewSubjects(lastReport)[Number(row.dataset.i)];
+    if (s) subjectMenu(s);
   },
   ".cur-row",
 );
 
-function markChips(marks: number[], extra = ""): string {
-  return marks.map((m) => `<span class="cur-mark ${markLevel(m)}${extra}">${m}</span>`).join("");
+function subjectMenu(s: SubjView) {
+  openSheet(
+    `<div class="sheet-title">${escapeHtml(shortSubject(s.subject))}</div>
+     <button class="set-btn" data-url="goal">Своя цель для предмета</button>
+     <button class="set-btn" data-url="hide" style="margin-top:8px">Скрыть предмет</button>
+     <p class="sheet-sub">Скрытые предметы можно вернуть в настройках.</p>`,
+    (el) => {
+      closeSheet();
+      if (el.dataset.url === "goal") return chooseSubjectGoal(s);
+      hiddenSubjects.push(s.subject);
+      store.set("hidden-subjects", hiddenSubjects);
+      if (lastReport) renderFinal(lastReport);
+      toast(`«${shortSubject(s.subject)}» скрыт`);
+    },
+  );
+}
+
+const isSame = (a: string, b: string) => a === b || sameSubject(a, b);
+/** Marks needed for the quarter attestation (half-year subjects: two quarters, so more). */
+const NEED_QUARTER = 3;
+const NEED_HALF = 3;
+
+let manualMarks: ManualMark[] = store.get<ManualMark[]>("manual-marks") ?? [];
+let hiddenSubjects: string[] = store.get<string[]>("hidden-subjects") ?? [];
+const isHidden = (name: string) => hiddenSubjects.some((h) => isSame(h, name));
+
+/** Report subjects with own (manual) marks mixed in; the average counts them. */
+function viewSubjects(report: FinalReport): SubjView[] {
+  const cur = report.current;
+  if (!cur) return [];
+  return cur.subjects.map((s) => {
+    const items: Item[] = [...(s.prev ?? []).map((v) => ({ v, prev: true })), ...s.marks.map((v) => ({ v }))];
+    const prevLen = items.length - s.marks.length;
+    const mine = manualMarks
+      .filter((m) => m.q === cur.index && isSame(m.subject, s.subject))
+      .sort((a, b) => a.pos - b.pos || a.iso.localeCompare(b.iso));
+    mine.forEach((m, k) => items.splice(prevLen + Math.min(m.pos, s.marks.length) + k, 0, { v: m.value, manual: m.id }));
+    const nums = items.map((i) => i.v);
+    return { ...s, items, avg: nums.length ? sumOf(nums) / nums.length : 0 };
+  });
+}
+
+function needDots(s: SubjView): string {
+  const need = s.half ? NEED_HALF : NEED_QUARTER;
+  const have = s.items.length;
+  const dots = "●".repeat(Math.min(have, need)) + "○".repeat(Math.max(0, need - have));
+  return `<span class="need-dots${have >= need ? " full" : ""}" title="${have} из ${need}">${dots}</span>`;
+}
+
+function markChips(items: Item[]): string {
+  if (!items.length) return `<span class="cur-none">нет отметок</span>`;
+  return items
+    .map((it, i) => {
+      const sep = !it.prev && i > 0 && items[i - 1].prev ? `<span class="cur-sep"></span>` : "";
+      const cls = `cur-mark ${markLevel(it.v)}${it.prev ? " prev" : ""}${it.manual ? " manual" : ""}`;
+      return `${sep}<span class="${cls}"${it.manual ? ` data-manual="${it.manual}"` : ""}>${it.v}</span>`;
+    })
+    .join("");
 }
 
 function renderCurrent(report: FinalReport) {
   const cur = report.current;
   const title = $("current-title");
   const wrap = $("current-wrap");
+  $("add-mark").hidden = !cur;
   if (!cur) {
     title.textContent = "";
     wrap.innerHTML = "";
     return;
   }
   title.textContent = `${chapterLabel(cur.index)} — все отметки`;
-  if (cur.subjects.length === 0) {
-    wrap.innerHTML = `<p class="empty">В этой четверти отметок пока нет</p>`;
+  const subjects = viewSubjects(report);
+  if (subjects.length === 0) {
+    wrap.innerHTML = `<p class="empty">В этой четверти пока нет предметов</p>`;
     return;
   }
-  wrap.innerHTML = cur.subjects
+  wrap.innerHTML = subjects
     .map((s, i) => {
-      const prev = s.prev ?? [];
-      const marks =
-        markChips(prev, " prev") + (prev.length && s.marks.length ? `<span class="cur-sep"></span>` : "") + markChips(s.marks);
+      if (isHidden(s.subject)) return "";
       const own = s.subject in subjectGoals ? goalOf(s.subject) : undefined;
       const tags =
         (s.half ? `<span class="half-tag">полугодие</span>` : "") +
         (own !== undefined ? `<span class="half-tag goal-tag">${own === null ? "без цели" : `цель ${own}`}</span>` : "");
+      const has = s.items.length > 0;
       return `<div class="cur-row" data-i="${i}">
         <div class="cur-head">
-          <span class="cur-subj">${escapeHtml(shortSubject(s.subject))}${tags}</span>
-          <span class="cur-avg ${markLevel(s.avg)}">${s.avg.toFixed(2)}</span>
+          <span class="cur-subj">${escapeHtml(shortSubject(s.subject))}${tags}${needDots(s)}</span>
+          <span class="cur-avg ${markLevel(has ? s.avg : null)}">${has ? s.avg.toFixed(2) : "—"}</span>
         </div>
-        <div class="cur-marks">${marks}${goalHint(s, i)}</div>
+        <div class="cur-marks">${markChips(s.items)}${goalHint(s, i)}</div>
       </div>`;
     })
     .join("");
 }
 
+// ---------- own marks (only in this app) ----------
+
+const quarterWeeks = new Map<string, ScheduleResponse[]>();
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function getWeekData(quarterId: string | null, weekId: string | null): Promise<ScheduleResponse> {
+  const cached = weekCache.get(cacheKey(quarterId, weekId));
+  if (cached) return cached;
+  const res = await invoke<ScheduleResponse>("fetch_schedule", { weekId, quarterId });
+  weekCache.set(cacheKey(quarterId, weekId), res);
+  if (res.week_id) weekCache.set(cacheKey(res.quarter_id, res.week_id), res);
+  return res;
+}
+
+/** Every week of a quarter, oldest first (cached; one request at a time). */
+async function loadQuarterWeeks(qid: string, onProgress?: (n: number) => void): Promise<ScheduleResponse[]> {
+  const have = quarterWeeks.get(qid);
+  if (have) return have;
+  const landing = await getWeekData(qid, null);
+  const all = new Map<string, ScheduleResponse>();
+  const put = (r: ScheduleResponse) => all.set(r.week_id ?? `?${all.size}`, r);
+  put(landing);
+  const thisMonday = mondayOf(todayIso());
+  for (const back of [true, false]) {
+    let cur = back ? landing.prev_week_id : landing.next_week_id;
+    for (let n = 0; cur && n < 25 && !all.has(cur); n++) {
+      if (!back && cur > thisMonday) break;
+      await sleep(80);
+      const r = await getWeekData(qid, cur);
+      put(r);
+      onProgress?.(all.size);
+      cur = back ? r.prev_week_id : r.next_week_id;
+    }
+  }
+  const weeks = [...all.entries()].sort((a, b) => a[0].localeCompare(b[0])).map(([, r]) => r);
+  quarterWeeks.set(qid, weeks);
+  return weeks;
+}
+
+const MONTHS_GEN = ["января", "февраля", "марта", "апреля", "мая", "июня", "июля", "августа", "сентября", "октября", "ноября", "декабря"];
+const shortDate = (iso: string) => `${Number(iso.slice(8, 10))}.${Number(iso.slice(5, 7))}`;
+
+function saveManual() {
+  store.set("manual-marks", manualMarks);
+  if (lastReport) renderFinal(lastReport);
+}
+
+function valueGrid(picked?: number): string {
+  const opts = [10, 9, 8, 7, 6, 5, 4, 3, 2, 1]
+    .map((v) => `<button class="goal-opt ${markLevel(v)}${v === picked ? " picked" : ""}" data-url="v${v}">${v}</button>`)
+    .join("");
+  return `<div class="goal-grid">${opts}</div>`;
+}
+
+function startAddMark() {
+  const cur = lastReport?.current;
+  if (!lastReport || !cur) return toast("Сначала открой итоги");
+  const subjects = viewSubjects(lastReport).filter((s) => !isHidden(s.subject));
+  openSheet(
+    `<div class="sheet-title">Внести отметку</div>
+     <p class="sheet-sub">Выбери предмет. Отметка будет только в приложении, на сайт она не попадёт.</p>
+     <div class="pick-list">${subjects
+       .map((s, i) => `<div class="sheet-item" data-url="${i}">${escapeHtml(shortSubject(s.subject))}</div>`)
+       .join("")}</div>`,
+    (el) => pickLesson(cur.index, subjects[Number(el.dataset.url)]),
+  );
+}
+
+async function pickLesson(qi: number, s: SubjView) {
+  const qid = quarters[qi]?.id;
+  if (!qid) return toast("Четверти ещё не загружены");
+  const head = `<div class="sheet-title">${escapeHtml(shortSubject(s.subject))}</div>`;
+  openSheet(`${head}<p class="sheet-sub" id="pick-status">Загружаю уроки…</p>`);
+  setBusy(true);
+  let weeks: ScheduleResponse[];
+  try {
+    weeks = await loadQuarterWeeks(qid, (n) => {
+      const el = document.getElementById("pick-status");
+      if (el) el.textContent = `Загружаю уроки… недель: ${n}`;
+    });
+  } catch (e) {
+    closeSheet();
+    return handleError(e);
+  } finally {
+    setBusy(false);
+  }
+  if (!document.body.classList.contains("sheet-open")) return;
+  const today = todayIso();
+  const lessons: { iso: string; number: number; label: string }[] = [];
+  for (const w of weeks) {
+    w.days.forEach((day, di) => {
+      const iso = isoOfDay(day, di, w.week_id);
+      if (!iso || iso > today) return;
+      for (const l of day.lessons) {
+        if (l.mark || !isSame(l.subject, s.subject)) continue;
+        if (manualMarks.some((m) => m.iso === iso && m.number === l.number && isSame(m.subject, s.subject))) continue;
+        const d = `${Number(iso.slice(8, 10))} ${MONTHS_GEN[Number(iso.slice(5, 7)) - 1]}`;
+        lessons.push({ iso, number: l.number, label: `${d}, ${day.day_of_week.toLowerCase()}${l.number ? ` · ${l.number} урок` : ""}` });
+      }
+    });
+  }
+  lessons.sort((a, b) => b.iso.localeCompare(a.iso) || b.number - a.number);
+  if (!lessons.length) {
+    openSheet(`${head}<p class="sheet-sub">Нет уроков без отметки, на которые можно поставить свою.</p>`);
+    return;
+  }
+  openSheet(
+    `${head}<p class="sheet-sub">Выбери урок</p><div class="pick-list">${lessons
+      .map((l, i) => `<div class="sheet-item" data-url="${i}">${escapeHtml(l.label)}</div>`)
+      .join("")}</div>`,
+    (el) => pickValue(qi, s, weeks, lessons[Number(el.dataset.url)]),
+  );
+}
+
+function pickValue(
+  qi: number,
+  s: SubjView,
+  weeks: ScheduleResponse[],
+  lesson: { iso: string; number: number; label: string },
+) {
+  openSheet(
+    `<div class="sheet-title">${escapeHtml(shortSubject(s.subject))}</div>
+     <p class="sheet-sub">${escapeHtml(lesson.label)}</p>${valueGrid()}`,
+    (el) => {
+      // Position among real marks: by date when the dated list matches the report, else at the end.
+      const dated: string[] = [];
+      for (const w of weeks) {
+        w.days.forEach((day, di) => {
+          const iso = isoOfDay(day, di, w.week_id);
+          if (!iso) return;
+          for (const l of day.lessons) {
+            if (l.mark && isSame(l.subject, s.subject)) markNumbers(l.mark).forEach(() => dated.push(iso));
+          }
+        });
+      }
+      const pos = dated.length === s.marks.length ? dated.filter((d) => d <= lesson.iso).length : s.marks.length;
+      manualMarks.push({
+        id: "m" + Date.now().toString(36),
+        subject: s.subject,
+        iso: lesson.iso,
+        number: lesson.number,
+        value: Number(el.dataset.url!.slice(1)),
+        q: qi,
+        pos,
+      });
+      saveManual();
+      closeSheet();
+    },
+  );
+}
+
+function editManual(id: string) {
+  const m = manualMarks.find((x) => x.id === id);
+  if (!m) return;
+  openSheet(
+    `<div class="sheet-title">${escapeHtml(shortSubject(m.subject))} · ${shortDate(m.iso)}</div>
+     <p class="sheet-sub">Своя отметка ✎: есть только в приложении.</p>${valueGrid(m.value)}
+     <button class="goal-off" data-url="del">Удалить отметку</button>`,
+    (el) => {
+      const k = el.dataset.url!;
+      if (k === "del") manualMarks = manualMarks.filter((x) => x.id !== id);
+      else m.value = Number(k.slice(1));
+      saveManual();
+      closeSheet();
+    },
+  );
+}
+
+$("add-mark").addEventListener("click", startAddMark);
+
+/** Table rows with own marks mixed into the not-yet-set cells (and the year forecast). */
+function tableRows(report: FinalReport): FinalRow[] {
+  const cur = report.current;
+  if (!cur || !manualMarks.length) return report.rows;
+  const subs = viewSubjects(report);
+  return report.rows.map((r) => {
+    const s = subs.find((x) => isSame(x.subject, r.subject) || (!!r.full && isSame(x.subject, r.full)));
+    if (!s || !s.items.some((i) => i.manual)) return r;
+    const col = halvesOf(r)[cur.index >> 1] ? cur.index | 1 : cur.index;
+    const cell = r.quarters[col];
+    if (cell.value && !cell.computed) return r; // the teacher has set it already
+    const nums = s.items.map((i) => i.v);
+    const quarters = r.quarters.map((c, i) =>
+      i === col ? { ...c, value: s.avg.toFixed(2), num: s.avg, computed: true, predicted: false, count: nums.length, marks: nums } : c,
+    );
+    let year = r.year;
+    if (!(year.value && !year.computed)) {
+      const ns = quarters.map((c) => c.num).filter((x): x is number => x !== null);
+      if (ns.length) {
+        const a = sumOf(ns) / ns.length;
+        year = { ...year, value: a.toFixed(2), num: a, computed: true, predicted: false };
+      }
+    }
+    return { ...r, quarters, year };
+  });
+}
+
 function renderFinal(report: FinalReport) {
   lastReport = report;
+  indexAliases(report);
+  const rows = tableRows(report);
   renderCurrent(report);
   const wrap = $("final-table-wrap");
-  if (report.rows.length === 0) {
+  if (rows.length === 0) {
     wrap.innerHTML = `<p class="empty">Итоговых пока нет</p>`;
     return;
   }
   const head = ["1", "2", "3", "4"].map((n) => `<th>${n}</th>`).join("") + "<th>Год</th>";
-  const body = report.rows
-    .map(
-      (r, i) =>
-        `<tr><th class="subj">${escapeHtml(shortSubject(r.subject))}</th>${rowCells(
+  const body = rows
+    .map((r, i) =>
+      isHidden(r.subject) || (!!r.full && isHidden(r.full))
+        ? ""
+        : `<tr data-row="${i}"><th class="subj">${escapeHtml(shortSubject(r.subject))}</th>${rowCells(
           r,
           i,
         )}${cellHtml(r.year, i, 4)}</tr>`,
@@ -1194,10 +1785,31 @@ function renderFinal(report: FinalReport) {
   wrap.innerHTML = `<table class="final-table"><thead><tr><th class="subj">Предмет</th>${head}</tr></thead><tbody>${body}</tbody></table>`;
 }
 
+onLongPress(
+  $("final-table-wrap"),
+  (tr) => {
+    const r = lastReport?.rows[Number(tr.dataset.row)];
+    if (!r) return;
+    openSheet(
+      `<div class="sheet-title">${escapeHtml(shortSubject(r.subject))}</div>
+       <button class="set-btn" data-url="hide">Скрыть предмет</button>
+       <p class="sheet-sub">Скрытые предметы можно вернуть в настройках.</p>`,
+      () => {
+        closeSheet();
+        hiddenSubjects.push(r.subject);
+        store.set("hidden-subjects", hiddenSubjects);
+        if (lastReport) renderFinal(lastReport);
+        toast(`«${shortSubject(r.subject)}» скрыт`);
+      },
+    );
+  },
+  "tr[data-row]",
+);
+
 $("final-table-wrap").addEventListener("click", (e) => {
   const chip = (e.target as HTMLElement).closest<HTMLElement>(".final-chip");
   if (!chip || !lastReport) return;
-  const row = lastReport.rows[Number(chip.dataset.row)];
+  const row = tableRows(lastReport)[Number(chip.dataset.row)];
   const col = Number(chip.dataset.col);
   const cell = col === 4 ? row.year : row.quarters[col];
   const title = `${escapeHtml(row.full ?? row.subject)} · ${periodLabel(row, col)}`;
@@ -1364,7 +1976,10 @@ $("update-banner").addEventListener("click", showUpdate);
 let reopenTimer = 0;
 document.addEventListener("visibilitychange", () => {
   clearTimeout(reopenTimer);
-  if (document.visibilityState === "visible") reopenTimer = window.setTimeout(() => checkUpdate(false, UPDATE_REOPEN_GAP), 3000);
+  if (document.visibilityState === "visible") {
+    reopenTimer = window.setTimeout(() => checkUpdate(false, UPDATE_REOPEN_GAP), 3000);
+    setTimeout(scheduleNotify, 10_000);
+  }
 });
 setInterval(() => {
   if (document.visibilityState === "visible") checkUpdate();
@@ -1398,9 +2013,35 @@ function colorGrid(): string {
     .join("");
 }
 
-function showSettings() {
+function themeRows(): string {
+  return allThemes()
+    .map((t) => {
+      const base = t.scheme === "light" ? LIGHT_BASE : DARK_BASE;
+      const dots = ["--background", "--card", "--accent", "--green-fg"]
+        .map((k) => `<i style="background:${t.vars[k] ?? base[k]}"></i>`)
+        .join("");
+      const del = t.builtin ? "" : `<button class="theme-del" data-url="td:${t.id}" aria-label="Удалить">✕</button>`;
+      return `<div class="theme-row${t.id === themeId ? " picked" : ""}" data-url="t:${t.id}">
+        <span class="theme-dots">${dots}</span><span class="theme-name">${escapeHtml(t.name)}</span>${del}</div>`;
+    })
+    .join("");
+}
+
+function showSettings(keepScroll = false) {
+  const top = $("sheet").scrollTop;
+  const hidden = hiddenSubjects
+    .map(
+      (n, i) =>
+        `<div class="hidden-row"><span>${escapeHtml(shortSubject(n))}</span><button class="set-btn" data-url="unhide:${i}">Вернуть</button></div>`,
+    )
+    .join("");
   openSheet(
     `<div class="sheet-title">Настройки</div>
+     <div class="set-group">
+       <div class="det-label">Темы</div>
+       ${themeRows()}
+       <button class="set-btn" data-url="theme-new" style="margin-top:8px">＋ Своя тема</button>
+     </div>
      <div class="set-group">
        <div class="det-label">Цвета отметок</div>
        <p class="sheet-sub">Нажми на отметку, чтобы сменить цвет</p>
@@ -1408,8 +2049,41 @@ function showSettings() {
        <button class="set-btn" data-url="reset">Сбросить цвета</button>
      </div>
      <div class="set-group">
+       <div class="det-label">Расписание</div>
+       <div class="set-switch"><span>Прокручивать к текущему уроку</span>
+         <button class="set-btn${autoscroll ? " on" : ""}" data-url="autoscroll">${autoscroll ? "Вкл" : "Выкл"}</button></div>
+     </div>
+     <div class="set-group">
+       <div class="det-label">Уведомления</div>
+       <div class="set-switch"><span>Сводка на завтра</span>
+         <button class="set-btn${notifyCfg.on ? " on" : ""}" data-url="nt-on">${notifyCfg.on ? "Вкл" : "Выкл"}</button></div>
+       ${
+         notifyCfg.on
+           ? `<div class="set-switch" style="margin-top:8px"><span>Во сколько</span><input class="time-input" type="time" id="nt-time" value="${notifyCfg.time}" /></div>
+       <div class="set-switch" style="margin-top:8px"><span>Домашнее задание</span>
+         <button class="set-btn${notifyCfg.hw ? " on" : ""}" data-url="nt-hw">${notifyCfg.hw ? "Да" : "Нет"}</button></div>
+       <div class="set-switch" style="margin-top:8px"><span>Контрольные и заметки</span>
+         <button class="set-btn${notifyCfg.notes ? " on" : ""}" data-url="nt-notes">${notifyCfg.notes ? "Да" : "Нет"}</button></div>
+       <button class="set-btn" data-url="nt-test" style="margin-top:8px">Проверить уведомление</button>
+       ${ntDiag ? `<p class="sheet-sub">${escapeHtml(ntDiag)}</p>` : ""}
+       ${native() && !native()!.canExact() ? `<p class="sheet-sub manual-warn">Без точных будильников уведомление может опоздать.</p><button class="set-btn" data-url="nt-exact" style="margin-top:8px">Разрешить точное время</button>` : ""}
+       <button class="set-btn" data-url="nt-battery" style="margin-top:8px">Не ограничивать батарею</button>
+       ${native() && !native()!.canNotify() ? `<p class="sheet-sub manual-warn">Уведомления для приложения запрещены в системе.</p><button class="set-btn" data-url="nt-perm" style="margin-top:8px">Разрешить в настройках телефона</button>` : ""}
+       <p class="sheet-sub">Сводка готовится, когда открываешь приложение, и приходит в выбранное время по времени телефона.</p>`
+           : ""
+       }
+     </div>
+     <div class="set-group">
+       <div class="det-label">Вибрация</div>
+       <div class="set-switch"><span>Отклик на нажатия</span>
+         <button class="set-btn${hapticLevel ? " on" : ""}" data-url="haptic">${["Выкл", "Мягкая", "Сильная"][hapticLevel]}</button></div>
+     </div>
+     ${hidden ? `<div class="set-group"><div class="det-label">Скрытые предметы</div>${hidden}</div>` : ""}
+     <div class="set-group">
        <div class="det-label">Обновления</div>
        <button class="set-btn" data-url="update" id="set-update">Проверить обновления</button>
+       <button class="set-btn" data-url="feature" style="margin-top:8px">Запросить фичу</button>
+       <button class="set-btn" data-url="debug" style="margin-top:8px">Данные API (для отладки)</button>
      </div>
      <p class="set-version">schools.bye${appVersion ? ` · версия ${escapeHtml(appVersion)}` : ""}</p>`,
     async (el) => {
@@ -1424,6 +2098,58 @@ function showSettings() {
         if (update) showUpdate();
         return;
       }
+      if (key === "debug") return showDebug();
+      if (key === "haptic") {
+        hapticLevel = (hapticLevel + 2) % 3;
+        store.set("haptic", hapticLevel);
+        haptic();
+        return showSettings(true);
+      }
+      if (key === "nt-test") {
+        native()?.askNotifications();
+        ntDiag = native()?.testNotify("Проверка", "Если ты это видишь, уведомления работают") ?? "";
+        return showSettings(true);
+      }
+      if (key === "nt-exact") return native()?.openExactSettings();
+      if (key === "nt-battery") return native()?.openBatterySettings();
+      if (key === "nt-perm") {
+        native()?.openNotificationSettings();
+        return;
+      }
+      if (key.startsWith("nt-")) {
+        if (key === "nt-on") {
+          notifyCfg.on = !notifyCfg.on;
+          if (notifyCfg.on) native()?.askNotifications();
+        } else if (key === "nt-hw") notifyCfg.hw = !notifyCfg.hw;
+        else if (key === "nt-notes") notifyCfg.notes = !notifyCfg.notes;
+        store.set("notify", notifyCfg);
+        scheduleNotify();
+        return showSettings(true);
+      }
+      if (key === "feature") return void openUrl("https://github.com/Kingifix/schools-bye/issues/new/choose");
+      if (key.startsWith("td:")) {
+        const id = key.slice(3);
+        customThemes = customThemes.filter((t) => t.id !== id);
+        store.set("themes", customThemes);
+        if (themeId === id) selectTheme("default");
+        return showSettings(true);
+      }
+      if (key.startsWith("t:")) {
+        selectTheme(key.slice(2));
+        return showSettings(true);
+      }
+      if (key === "theme-new") return openThemeEditor();
+      if (key === "autoscroll") {
+        autoscroll = !autoscroll;
+        store.set("autoscroll", autoscroll);
+        return showSettings(true);
+      }
+      if (key.startsWith("unhide:")) {
+        hiddenSubjects.splice(Number(key.slice(7)), 1);
+        store.set("hidden-subjects", hiddenSubjects);
+        if (lastReport) renderFinal(lastReport);
+        return showSettings(true);
+      }
       if (key === "reset") markColors = {};
       else {
         const m = Number(key.slice(1));
@@ -1436,9 +2162,368 @@ function showSettings() {
       repaintMarks();
     },
   );
+  if (keepScroll) $("sheet").scrollTop = top;
 }
 
-$("settings-btn").addEventListener("click", showSettings);
+// ---------- daily summary (local notifications) ----------
+
+interface NotifyCfg {
+  on: boolean;
+  time: string;
+  hw: boolean;
+  notes: boolean;
+}
+let notifyCfg: NotifyCfg = store.get<NotifyCfg>("notify") ?? { on: false, time: "18:00", hw: true, notes: true };
+let notifyTimer = 0;
+let ntDiag = "";
+
+/** Plans the next 8 days of notifications from the weeks we know (this one and the next). */
+function scheduleNotify() {
+  clearTimeout(notifyTimer);
+  notifyTimer = window.setTimeout(buildNotifications, 600);
+}
+
+async function buildNotifications() {
+  const n = native();
+  if (!n) return;
+  if (!notifyCfg.on || (!notifyCfg.hw && !notifyCfg.notes)) return n.cancelAll();
+  try {
+    const land = await getWeekData(null, null);
+    const weeks = [land];
+    if (land.next_week_id) weeks.push(await getWeekData(land.quarter_id, land.next_week_id));
+    interface SchoolDay {
+      iso: string;
+      name: string;
+      hw: string[];
+      notes: string[];
+    }
+    const days: SchoolDay[] = [];
+    const clip = (t: string) => (t.length > 90 ? t.slice(0, 88) + "…" : t);
+    for (const w of weeks) {
+      const det = notifyCfg.notes && w.week_id ? await loadDetails(w.week_id) : null;
+      w.days.forEach((day, di) => {
+        const iso = isoOfDay(day, di, w.week_id);
+        if (!iso || !day.lessons.length) return;
+        const hw: string[] = [];
+        const notes: string[] = [];
+        for (const l of day.lessons) {
+          if (l.homework) hw.push(`${shortSubject(l.subject)}: ${clip(l.homework)}`);
+          const note = det ? findLessonDetails(det, di, day, l)?.sections.find((s) => s.key === "note") : null;
+          if (note) notes.push(`${shortSubject(l.subject)}: ${noteLabel(note)}`);
+        }
+        days.push({ iso, name: day.day_of_week, hw, notes });
+      });
+    }
+    days.sort((a, b) => a.iso.localeCompare(b.iso));
+    const [hh, mm] = notifyCfg.time.split(":").map(Number);
+    const out: { at: number; title: string; text: string }[] = [];
+    for (let k = 0; k < 8; k++) {
+      const d = new Date();
+      d.setDate(d.getDate() + k);
+      d.setHours(hh, mm, 0, 0);
+      if (d.getTime() <= Date.now() + 30_000) continue;
+      const diso = `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+      const target = days.find((x) => x.iso > diso);
+      if (!target) continue;
+      const parts: string[] = [];
+      if (notifyCfg.hw) parts.push(target.hw.length ? "Д/з:\n" + target.hw.join("\n") : "Д/з нет");
+      if (notifyCfg.notes && target.notes.length) parts.push("Важно:\n" + target.notes.join("\n"));
+      const when = target.iso === isoAddDays(diso, 1) ? "Завтра" : target.name;
+      const date = `${Number(target.iso.slice(8, 10))} ${MONTHS_GEN[Number(target.iso.slice(5, 7)) - 1]}`;
+      out.push({ at: d.getTime(), title: `${when}, ${date}`, text: parts.join("\n\n") });
+    }
+    n.schedule(JSON.stringify(out));
+  } catch (e) {
+    console.error("notify", e);
+  }
+}
+
+async function showDebug() {
+  openSheet(`<div class="sheet-title">Данные API</div><p class="sheet-sub">Загружаю…</p>`);
+  let text: string;
+  try {
+    text = await invoke<string>("debug_api");
+  } catch (e) {
+    closeSheet();
+    return handleError(e);
+  }
+  openSheet(
+    `<div class="sheet-title">Данные API</div>
+     <p class="sheet-sub">Один урок как отдаёт сервер (там может быть твоё д/з). Скопируй и пришли разработчику.</p>
+     <pre class="debug-pre">${escapeHtml(text)}</pre>
+     <button class="set-btn" data-url="copy" style="margin-top:8px">Скопировать</button>`,
+    () => {
+      navigator.clipboard?.writeText(text).then(() => toast("Скопировано"), () => toast("Не удалось скопировать"));
+    },
+  );
+}
+
+// ---------- theme editor ----------
+
+let draftActive = false;
+let draftBuild: (() => Omit<Theme, "id">) | null = null;
+const FIELD_DEFS: [string, string][] = [
+  ["--background", "Фон"],
+  ["--card", "Карточки"],
+  ["--foreground", "Текст"],
+  ["--muted-foreground", "Второй текст"],
+  ["--accent", "Акцент"],
+  ["--red-fg", "Оценки: красные"],
+  ["--yellow-fg", "Оценки: жёлтые"],
+  ["--green-fg", "Оценки: зелёные"],
+];
+
+/** Main colors -> a full theme (backgrounds of marks and borders are derived). */
+function themeFromFields(name: string, scheme: "dark" | "light", f: Record<string, string>): Omit<Theme, "id"> {
+  const fg = f["--foreground"];
+  const mix = (c: string, pct: number) => `color-mix(in srgb, ${c} ${pct}%, transparent)`;
+  return {
+    name,
+    scheme,
+    vars: {
+      "--background": f["--background"],
+      "--card": f["--card"],
+      "--foreground": fg,
+      "--card-2": `color-mix(in srgb, ${fg} 10%, ${f["--card"]})`,
+      "--muted-foreground": f["--muted-foreground"],
+      "--border": mix(fg, 12),
+      "--accent": f["--accent"],
+      "--red-fg": f["--red-fg"],
+      "--red-bg": mix(f["--red-fg"], 18),
+      "--yellow-fg": f["--yellow-fg"],
+      "--yellow-bg": mix(f["--yellow-fg"], 18),
+      "--green-fg": f["--green-fg"],
+      "--green-bg": mix(f["--green-fg"], 18),
+      "--danger": f["--red-fg"],
+      "--thumb": mix(fg, 30),
+      "--day-marker": mix(fg, 80),
+    },
+  };
+}
+
+function addTheme(t: Omit<Theme, "id">) {
+  if (customThemes.length >= 20) return toast("Слишком много своих тем, удали ненужные");
+  const id = "c" + Date.now().toString(36);
+  customThemes.push({ ...t, id });
+  store.set("themes", customThemes);
+  draftActive = false;
+  draftBuild = null;
+  selectTheme(id);
+  closeSheet();
+  toast(`Тема «${t.name}» включена`);
+}
+
+function importThemeJson(text: string) {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(text.replace(/^\s*```(?:json)?|```\s*$/g, "").trim());
+  } catch {
+    return toast("Это не JSON");
+  }
+  const t = sanitizeTheme(raw);
+  if (!t) return toast("Нужны name и vars хотя бы с одним цветом");
+  addTheme(t);
+}
+
+function openThemeEditor() {
+  const cur = currentTheme();
+  let scheme: "dark" | "light" = cur.scheme;
+  const base = () => (scheme === "light" ? LIGHT_BASE : DARK_BASE);
+  const fields = FIELD_DEFS.map(
+    ([k, label]) =>
+      `<label class="theme-field"><span>${label}</span><input type="color" data-k="${k}" value="${toHex(cur.vars[k] ?? base()[k])}" /></label>`,
+  ).join("");
+  const read = () => {
+    const f: Record<string, string> = {};
+    $("sheet").querySelectorAll<HTMLInputElement>('input[type="color"]').forEach((i) => (f[i.dataset.k!] = i.value));
+    return f;
+  };
+  const build = () => themeFromFields($<HTMLInputElement>("te-name").value.trim() || "Моя тема", scheme, read());
+  openSheet(
+    `<div class="sheet-title">Новая тема</div>
+     <div class="theme-editor">
+       <input type="text" id="te-name" placeholder="Название" maxlength="30" value="Моя тема" />
+       <div class="seg">
+         <button class="set-btn${scheme === "dark" ? " on" : ""}" data-url="te-dark">Тёмная</button>
+         <button class="set-btn${scheme === "light" ? " on" : ""}" data-url="te-light">Светлая</button>
+       </div>
+       <div class="theme-fields">${fields}</div>
+       <button class="set-btn" data-url="te-save">Сохранить тему</button>
+       <div class="det-label" style="margin-top:18px">Или вставь JSON</div>
+       <p class="sheet-sub">Можно попросить нейросеть сделать тему — подсказка по формату по ссылке ниже.</p>
+       <textarea id="te-json" placeholder='{"name":"Моя","vars":{"--background":"#101820"}}'></textarea>
+       <button class="set-btn" data-url="te-json">Добавить из JSON</button>
+       <button class="set-btn" data-url="te-help" style="margin-top:8px">Как составить тему (GitHub)</button>
+     </div>`,
+    (el) => {
+      const k = el.dataset.url!;
+      if (k === "te-dark" || k === "te-light") {
+        scheme = k === "te-light" ? "light" : "dark";
+        $("sheet").querySelectorAll<HTMLElement>(".seg .set-btn").forEach((b) => b.classList.toggle("on", b === el));
+        $("sheet").querySelectorAll<HTMLInputElement>('input[type="color"]').forEach((i) => (i.value = toHex(base()[i.dataset.k!])));
+        draftActive = true;
+        applyTheme(build());
+      } else if (k === "te-save") addTheme(build());
+      else if (k === "te-json") importThemeJson($<HTMLTextAreaElement>("te-json").value);
+      else if (k === "te-help") openUrl("https://github.com/Kingifix/schools-bye/blob/main/docs/THEMES.md");
+    },
+  );
+  draftBuild = build;
+}
+
+$("sheet").addEventListener("change", (e) => {
+  const t = e.target as HTMLInputElement;
+  if (t.id === "nt-time" && /^\d{2}:\d{2}$/.test(t.value)) {
+    notifyCfg.time = t.value;
+    store.set("notify", notifyCfg);
+    scheduleNotify();
+  }
+});
+
+$("sheet").addEventListener("input", (e) => {
+  const t = e.target as HTMLElement;
+  if (draftBuild && t.closest(".theme-editor") && (t as HTMLInputElement).type === "color") {
+    draftActive = true;
+    applyTheme(draftBuild());
+  }
+});
+
+$("settings-btn").addEventListener("click", () => showSettings());
+
+// ---------- chronology ----------
+
+interface ChronoItem {
+  q: string | null;
+  w: string;
+  dom: number;
+  subject: string;
+  value: string;
+}
+const chronoItems: ChronoItem[] = [];
+let chronoFirst = true;
+let chronoNextWeek: { q: string; w: string } | null = null;
+let chronoQuartersLeft: Quarter[] = [];
+let chronoDone = false;
+let chronoLoading = false;
+let chronoFailed = false;
+let chronoIO: IntersectionObserver | null = null;
+
+function resetChrono() {
+  chronoItems.length = 0;
+  chronoFirst = true;
+  chronoNextWeek = null;
+  chronoQuartersLeft = [];
+  chronoDone = false;
+  chronoLoading = false;
+  chronoFailed = false;
+  $("chrono-list").innerHTML = "";
+  $("chrono-status").textContent = "";
+}
+
+/** One week, newest day first; only days with marks. */
+function chronoWeekHtml(res: ScheduleResponse): string {
+  const wid = res.week_id;
+  if (!wid) return "";
+  const row = (subject: string, value: string, level: string, extra: string, dom: number) => {
+    const k = chronoItems.push({ q: res.quarter_id, w: wid, dom, subject, value }) - 1;
+    return `<div class="chrono-mark" data-i="${k}"><div class="new-mark-info"><div class="new-mark-subj">${escapeHtml(
+      shortSubject(subject),
+    )}</div></div><div class="lesson-mark ${level}${extra}">${escapeHtml(value)}</div></div>`;
+  };
+  let html = "";
+  for (let di = res.days.length - 1; di >= 0; di--) {
+    const day = res.days[di];
+    const iso = isoOfDay(day, di, wid);
+    const dom = Number(day.date.match(/\d{1,2}/)?.[0] ?? iso?.slice(8, 10));
+    const rows: string[] = [];
+    for (const l of [...day.lessons].reverse()) {
+      if (l.mark) rows.push(row(l.subject, l.mark, levelOfMark(l.mark), "", dom));
+    }
+    for (const m of manualMarks.filter((x) => x.iso === iso)) {
+      rows.push(row(m.subject, String(m.value), markLevel(m.value), " manual", dom));
+    }
+    if (rows.length) {
+      html += `<div class="chrono-day">${escapeHtml(day.date ? `${day.date}, ${day.day_of_week}` : day.day_of_week)}</div>${rows.join("")}`;
+    }
+  }
+  return html ? `<div class="chrono-week">Неделя ${weekRange(wid)}</div>${html}` : "";
+}
+
+/** Loads older weeks until something with marks is drawn (or the history ends). */
+async function chronoMore() {
+  if (chronoLoading || chronoDone) return;
+  chronoLoading = true;
+  chronoFailed = false;
+  setBusy(true);
+  $("chrono-status").textContent = "Загружаю…";
+  try {
+    let html = "";
+    while (!html && !chronoDone) {
+      if (chronoFirst) {
+        const res = await getWeekData(null, null);
+        chronoFirst = false;
+        const qi = quarters.findIndex((q) => q.id === res.quarter_id);
+        chronoQuartersLeft = qi > 0 ? quarters.slice(0, qi).reverse() : [];
+        chronoNextWeek = res.prev_week_id && res.quarter_id ? { q: res.quarter_id, w: res.prev_week_id } : null;
+        html = chronoWeekHtml(res);
+      } else if (chronoNextWeek) {
+        const { q, w } = chronoNextWeek;
+        const res = await getWeekData(q, w);
+        chronoNextWeek = res.prev_week_id ? { q, w: res.prev_week_id } : null;
+        html = chronoWeekHtml(res);
+      } else if (chronoQuartersLeft.length) {
+        const weeks = await loadQuarterWeeks(chronoQuartersLeft.shift()!.id);
+        html = [...weeks].reverse().map(chronoWeekHtml).join("");
+      } else {
+        chronoDone = true;
+      }
+    }
+    if (html) $("chrono-list").insertAdjacentHTML("beforeend", html);
+    $("chrono-status").textContent = chronoDone ? (chronoItems.length ? "Это все отметки" : "Отметок пока нет") : "";
+  } catch (e) {
+    chronoFailed = true;
+    handleError(e);
+    $("chrono-status").textContent = "Не загрузилось — нажми, чтобы повторить";
+  } finally {
+    chronoLoading = false;
+    setBusy(false);
+  }
+}
+
+function armChrono() {
+  const sentinel = $("chrono-sentinel");
+  if (!chronoIO) {
+    chronoIO = new IntersectionObserver(
+      (entries) => {
+        if (!entries.some((e) => e.isIntersecting)) return;
+        chronoMore().then(() => {
+          // Still in view after loading (short page): look again.
+          if (!chronoDone && !chronoFailed) {
+            chronoIO!.unobserve(sentinel);
+            chronoIO!.observe(sentinel);
+          }
+        });
+      },
+      { rootMargin: "800px" },
+    );
+    chronoIO.observe(sentinel);
+  }
+}
+
+function showChrono() {
+  setView({ kind: "chrono" });
+  armChrono();
+}
+
+$("chrono-btn").addEventListener("click", showChrono);
+$("chrono-status").addEventListener("click", () => {
+  if (chronoFailed) chronoMore();
+});
+$("chrono-list").addEventListener("click", (e) => {
+  const row = (e.target as HTMLElement).closest<HTMLElement>(".chrono-mark");
+  const it = row && chronoItems[Number(row.dataset.i)];
+  if (it) jumpToDay(it.q, it.w, it.dom, it.subject, it.value);
+});
 
 // ---------- scroll indicator ----------
 
@@ -1497,7 +2582,19 @@ $("logout-btn").addEventListener("click", async () => {
   if (!confirm("Вы точно хотите выйти?")) return;
   await invoke("logout");
   store.clear();
-  store.set("mark-colors", markColors); // device preference, not account data
+  // Device preferences, not account data.
+  store.set("mark-colors", markColors);
+  store.set("theme", themeId);
+  store.set("themes", customThemes);
+  store.set("autoscroll", autoscroll);
+  native()?.cancelAll();
+  notifyCfg = { ...notifyCfg, on: false };
+  store.set("notify", notifyCfg);
+  store.set("haptic", hapticLevel);
+  manualMarks = [];
+  hiddenSubjects = [];
+  quarterWeeks.clear();
+  resetChrono();
   weekCache.clear();
   details.clear();
   detailsReady.clear();
@@ -1518,6 +2615,7 @@ function startApp() {
   // After the first page is in: one request to GitHub, not to schools.by.
   renderBanner();
   setTimeout(() => checkUpdate(false, UPDATE_REOPEN_GAP), 3000);
+  setTimeout(scheduleNotify, 8000);
 }
 
 window.addEventListener("DOMContentLoaded", async () => {
