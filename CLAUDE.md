@@ -13,3 +13,6 @@ bun tauri android build --apk --target aarch64   # Rust+Kotlin (cargo check на
 - Версию поднимать в `package.json` и `src-tauri/Cargo.toml`; push в `main` = релиз.
 - Сабжекты коммитов — по-русски, понятно школьнику (идут в заметки релиза).
 - Ключ подписи не в git; `src-tauri/gen/android` коммитить.
+
+## AGENTS.md
+`AGENTS.md` is the fast execution guide (working dir, build command, .apk path, AssetDirOutsideOfAppRoot fix, execution rules, key files/selectors). Read it first.

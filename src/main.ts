@@ -189,7 +189,7 @@ document.addEventListener(
   "click",
   (e) => {
     const el = (e.target as HTMLElement).closest<HTMLElement>("button, [data-url], .lesson, .chrono-mark, .menu-item, a.hw-link");
-    if (el && !(el as HTMLButtonElement).disabled) haptic();
+    if (el && !(el as HTMLButtonElement).disabled && (el as HTMLElement).dataset?.url !== "haptic") haptic();
   },
   true,
 );
@@ -298,8 +298,8 @@ const LIGHT_BASE: Record<string, string> = {
 };
 
 const BUILTIN_THEMES: Theme[] = [
-  { id: "default", name: "Текущая", scheme: "dark", vars: {}, builtin: true },
-  { id: "oled", name: "OLED", scheme: "dark", vars: { "--background": "#000000" }, builtin: true },
+  { id: "default", name: "Тёмная", scheme: "dark", vars: {}, builtin: true },
+  { id: "oled", name: "OLED", scheme: "dark", vars: { "--background": "#000000", "--card": "#000000", "--card-2": "#000000" }, builtin: true },
   {
     id: "light",
     name: "Светлая",
@@ -497,7 +497,7 @@ async function fetchWeek(
     const res = await invoke<ScheduleResponse>("fetch_schedule", { weekId, quarterId });
     if (seq !== requestSeq) return;
     // Quarter landing pages: the week id is only known now.
-    if (!landing && weekId === null && res.week_id) {
+    if (!landing && weekId === null && res.week_id && !details.has("landing") && !detailsReady.has(res.week_id)) {
       loadDetails(res.week_id).then(() => {
         if (seq === requestSeq) markLessonsWithNotes();
       });
@@ -533,16 +533,28 @@ const details = new Map<string, Promise<DetailsResponse | null>>();
 const detailsReady = new Map<string, DetailsResponse>();
 let apiTokenMissing = false;
 
+const DETAILS_TTL = 30 * 60_000;
 function loadDetails(weekId: string | null, force = false): Promise<DetailsResponse | null> {
   const key = weekId ?? "landing";
   const existing = details.get(key);
   if (existing && !force) return existing;
+  if (!force && weekId) {
+    const cached = store.get<{ at: number; data: DetailsResponse }>(`details:${weekId}`);
+    if (cached && Date.now() - cached.at < DETAILS_TTL) {
+      detailsReady.set(key, cached.data);
+      detailsReady.set(cached.data.monday, cached.data);
+      const p = Promise.resolve(cached.data);
+      details.set(key, p);
+      return p;
+    }
+  }
   const p = invoke<DetailsResponse>("fetch_lesson_details", { weekId })
     .then((r) => {
       apiTokenMissing = false;
       details.set(r.monday, p);
       detailsReady.set(key, r);
       detailsReady.set(r.monday, r);
+      if (weekId) store.set(`details:${weekId}`, { at: Date.now(), data: r });
       return r;
     })
     .catch((e) => {
@@ -726,8 +738,10 @@ let newMarks: NewMark[] = [];
 let lastMarksCheck = 0;
 
 async function checkNewMarks(force = false) {
-  if (!force && Date.now() - lastMarksCheck < 60_000) return;
+  const storedAt = store.get<number>("marks-check") ?? 0;
+  if (!force && Date.now() - Math.max(lastMarksCheck, storedAt) < 60_000) return;
   lastMarksCheck = Date.now();
+  store.set("marks-check", lastMarksCheck);
   try {
     newMarks = await invoke<NewMark[]>("fetch_new_marks");
   } catch (e) {
@@ -1145,10 +1159,45 @@ function onLongPress(el: HTMLElement, cb: (target: HTMLElement) => void, selecto
   );
 }
 
+function ensureSheetProgress() {
+  let bar = document.querySelector<HTMLElement>(".sheet-progress");
+  if (!bar) {
+    bar = document.createElement("div");
+    bar.className = "sheet-progress";
+    bar.innerHTML = '<div class="sheet-progress-fill"></div>';
+    document.body.appendChild(bar);
+  }
+  return bar;
+}
+let sheetBarTimer = 0;
+function paintSheetProgress() {
+  const sheet = $("sheet");
+  const bar = ensureSheetProgress();
+  const max = sheet.scrollHeight - sheet.clientHeight;
+  if (max <= 4 || !document.body.classList.contains("sheet-open")) { bar.classList.remove("show"); return; }
+  bar.classList.add("show");
+  window.clearTimeout(sheetBarTimer);
+  sheetBarTimer = window.setTimeout(() => bar.classList.remove("show"), 1200);
+  const rect = sheet.getBoundingClientRect();
+  const top = rect.top + 14;
+  const track = rect.height - 28;
+  bar.style.top = top + "px";
+  bar.style.height = track + "px";
+  const fill = bar.querySelector<HTMLElement>(".sheet-progress-fill")!;
+  const h = Math.max(24, (track * sheet.clientHeight) / sheet.scrollHeight);
+  const y = (track - h) * (sheet.scrollTop / max);
+  fill.style.height = h + "px";
+  fill.style.transform = "translateY(" + y + "px)";
+  bar.classList.add("show");
+}
+$("sheet").addEventListener("scroll", paintSheetProgress, { passive: true });
+
 function openSheet(html: string, onClick?: (el: HTMLElement) => void) {
   const sheet = $("sheet");
   sheet.innerHTML = html;
   sheet.scrollTop = 0;
+  ensureSheetProgress();
+  paintSheetProgress();
   sheetLongPress = null;
   sheet.onclick = (e) => {
     const link = (e.target as HTMLElement).closest<HTMLAnchorElement>("a.hw-link");
@@ -1164,6 +1213,7 @@ function openSheet(html: string, onClick?: (el: HTMLElement) => void) {
 }
 function closeSheet() {
   document.body.classList.remove("sheet-open");
+  document.querySelector(".sheet-progress")?.classList.remove("show");
   if (draftActive) {
     draftActive = false;
     draftBuild = null;
@@ -1720,7 +1770,7 @@ function editManual(id: string) {
   if (!m) return;
   openSheet(
     `<div class="sheet-title">${escapeHtml(shortSubject(m.subject))} · ${shortDate(m.iso)}</div>
-     <p class="sheet-sub">Своя отметка ✎: есть только в приложении.</p>${valueGrid(m.value)}
+     <p class="sheet-sub">Своя отметка: есть только в приложении.</p>${valueGrid(m.value)}
      <button class="goal-off" data-url="del">Удалить отметку</button>`,
     (el) => {
       const k = el.dataset.url!;
@@ -1829,9 +1879,13 @@ $("final-table-wrap").addEventListener("click", (e) => {
   openSheet(`<div class="sheet-title">${title}</div>${detail}`);
 });
 
+const FINAL_TTL = 5 * 60_000;
+let lastFinalAt = store.get<number>("final-at") ?? 0;
+
 async function showFinal(force = false) {
   setView({ kind: "final" });
   if (lastReport) renderFinal(lastReport);
+  if (!force && lastReport && Date.now() - lastFinalAt < FINAL_TTL) return;
   if (finalLoading) return;
   finalLoading = true;
   setBusy(true);
@@ -1840,6 +1894,8 @@ async function showFinal(force = false) {
   try {
     const report = await invoke<FinalReport>("fetch_final", { force });
     store.set("last-final", report);
+    lastFinalAt = Date.now();
+    store.set("final-at", lastFinalAt);
     renderFinal(report);
     $("final-status").textContent = "";
   } catch (e) {
@@ -2027,6 +2083,15 @@ function themeRows(): string {
     .join("");
 }
 
+let openAcc = new Set<string>();
+function accSection(id: string, title: string, body: string): string {
+  const open = openAcc.has(id);
+  return `<div class="acc">
+    <button class="acc-head" data-url="acc:${id}" aria-expanded="${open}"><span>${title}</span><svg class="acc-chev" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></button>
+    <div class="acc-body"${open ? "" : " hidden"}>${body}</div>
+  </div>`;
+}
+
 function showSettings(keepScroll = false) {
   const top = $("sheet").scrollTop;
   const hidden = hiddenSubjects
@@ -2035,27 +2100,15 @@ function showSettings(keepScroll = false) {
         `<div class="hidden-row"><span>${escapeHtml(shortSubject(n))}</span><button class="set-btn" data-url="unhide:${i}">Вернуть</button></div>`,
     )
     .join("");
-  openSheet(
-    `<div class="sheet-title">Настройки</div>
-     <div class="set-group">
-       <div class="det-label">Темы</div>
-       ${themeRows()}
+  const appearance = `<div class="det-label">Темы</div>${themeRows()}
        <button class="set-btn" data-url="theme-new" style="margin-top:8px">＋ Своя тема</button>
-     </div>
-     <div class="set-group">
-       <div class="det-label">Цвета отметок</div>
+       <div class="det-label" style="margin-top:12px">Цвета отметок</div>
        <p class="sheet-sub">Нажми на отметку, чтобы сменить цвет</p>
        <div class="color-grid">${colorGrid()}</div>
-       <button class="set-btn" data-url="reset">Сбросить цвета</button>
-     </div>
-     <div class="set-group">
-       <div class="det-label">Расписание</div>
-       <div class="set-switch"><span>Прокручивать к текущему уроку</span>
-         <button class="set-btn${autoscroll ? " on" : ""}" data-url="autoscroll">${autoscroll ? "Вкл" : "Выкл"}</button></div>
-     </div>
-     <div class="set-group">
-       <div class="det-label">Уведомления</div>
-       <div class="set-switch"><span>Сводка на завтра</span>
+       <button class="set-btn" data-url="reset">Сбросить цвета</button>`;
+  const schedule = `<div class="set-switch"><span>Прокручивать к текущему уроку</span>
+         <button class="set-btn${autoscroll ? " on" : ""}" data-url="autoscroll">${autoscroll ? "Вкл" : "Выкл"}</button></div>`;
+  const notifications = `<div class="set-switch"><span>Сводка на завтра</span>
          <button class="set-btn${notifyCfg.on ? " on" : ""}" data-url="nt-on">${notifyCfg.on ? "Вкл" : "Выкл"}</button></div>
        ${
          notifyCfg.on
@@ -2071,23 +2124,29 @@ function showSettings(keepScroll = false) {
        ${native() && !native()!.canNotify() ? `<p class="sheet-sub manual-warn">Уведомления для приложения запрещены в системе.</p><button class="set-btn" data-url="nt-perm" style="margin-top:8px">Разрешить в настройках телефона</button>` : ""}
        <p class="sheet-sub">Сводка готовится, когда открываешь приложение, и приходит в выбранное время по времени телефона.</p>`
            : ""
-       }
-     </div>
-     <div class="set-group">
-       <div class="det-label">Вибрация</div>
-       <div class="set-switch"><span>Отклик на нажатия</span>
-         <button class="set-btn${hapticLevel ? " on" : ""}" data-url="haptic">${["Выкл", "Мягкая", "Сильная"][hapticLevel]}</button></div>
-     </div>
-     ${hidden ? `<div class="set-group"><div class="det-label">Скрытые предметы</div>${hidden}</div>` : ""}
-     <div class="set-group">
-       <div class="det-label">Обновления</div>
-       <button class="set-btn" data-url="update" id="set-update">Проверить обновления</button>
+       }`;
+  const haptics = `<div class="set-switch"><span>Отклик на нажатия</span>
+         <button class="set-btn${hapticLevel ? " on" : ""}" data-url="haptic">${["Выкл", "Мягкая", "Сильная"][hapticLevel]}</button></div>`;
+  const hiddenSec = hidden ? `<div class="det-label">Скрытые предметы</div>${hidden}` : "";
+  const updates = `<button class="set-btn" data-url="update" id="set-update">Проверить обновления</button>
        <button class="set-btn" data-url="feature" style="margin-top:8px">Запросить фичу</button>
-       <button class="set-btn" data-url="debug" style="margin-top:8px">Данные API (для отладки)</button>
-     </div>
+`;
+  openSheet(
+    `<div class="sheet-title">Настройки</div>
+     ${accSection("appearance", "Внешний вид", appearance)}
+     ${accSection("schedule", "Расписание", schedule)}
+     ${accSection("notifications", "Уведомления", notifications)}
+     ${accSection("haptics", "Вибрация", haptics)}
+     ${hidden ? accSection("hidden", "Скрытые предметы", hiddenSec) : ""}
+     ${accSection("updates", "Обновления", updates)}
      <p class="set-version">schools.bye${appVersion ? ` · версия ${escapeHtml(appVersion)}` : ""}</p>`,
     async (el) => {
       const key = el.dataset.url!;
+      if (key.startsWith("acc:")) {
+        const id = key.slice(4);
+        if (openAcc.has(id)) openAcc.delete(id); else openAcc.add(id);
+        return showSettings(true);
+      }
       if (key === "update") {
         const b = el as HTMLButtonElement;
         b.disabled = true;
