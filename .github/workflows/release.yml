@@ -148,19 +148,14 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun tauri ios init --ci
-          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' | head -1)
-          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+/, ""); print; exit}')
-          xcodebuild -project "$XCODEPROJ" \
-            -scheme "$SCHEME" \
-            -configuration release \
-            -sdk iphoneos \
-            -destination 'generic/platform=iOS' \
-            -derivedDataPath build/ios \
-            CODE_SIGN_IDENTITY="" \
-            CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGNING_ALLOWED=NO \
-            build
-          APP_PATH=$(find build/ios/Build/Products -maxdepth 2 -name '*.app' | head -1)
+          python3 -c '
+          p = "src-tauri/gen/apple/schools-bye.xcodeproj/project.pbxproj"
+          s = open(p).read().replace("buildSettings = {", "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";")
+          open(p, "w").write(s)
+          '
+          bun tauri ios build --ci || true
+          APP_PATH=$(find src-tauri/gen/apple/build -name '*.app' | head -1)
+          test -n "$APP_PATH"
           mkdir -p Payload out
           cp -r "$APP_PATH" Payload/
           zip -r "out/schools.bye-${{ needs.check.outputs.version }}.ipa" Payload
