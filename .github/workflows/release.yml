@@ -148,6 +148,7 @@ jobs:
         run: |
           bun install --frozen-lockfile
           bun tauri ios init --ci
+          cp -f src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
           python3 -c '
           p = "src-tauri/gen/apple/schools-bye.xcodeproj/project.pbxproj"
           s = open(p).read().replace("buildSettings = {", "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";")

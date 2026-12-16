@@ -174,6 +174,8 @@ interface NativeBridge {
   cancelAll(): void;
 }
 const native = () => (window as unknown as { AndroidNative?: NativeBridge }).AndroidNative;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+let iosCanNotify = true;
 
 /** Soft haptic feedback: tick for taps, thud for long presses. */
 let hapticLevel: number = store.get<number>("haptic") ?? 2; // 0 off, 1 soft, 2 strong
@@ -183,6 +185,8 @@ function haptic(kind: "tick" | "thud" = "tick") {
   if (n) {
     if (kind === "tick") n.tick(hapticLevel);
     else n.thud(hapticLevel);
+  } else if (isIOS) {
+    void invoke("ios_haptic", { kind, level: hapticLevel }).catch(() => {});
   } else navigator.vibrate?.(kind === "tick" ? 12 : 30);
 }
 document.addEventListener(
@@ -2149,8 +2153,8 @@ function showSettings(keepScroll = false) {
        <button class="set-btn" data-url="nt-test" style="margin-top:8px">Проверить уведомление</button>
        ${ntDiag ? `<p class="sheet-sub">${escapeHtml(ntDiag)}</p>` : ""}
        ${native() && !native()!.canExact() ? `<p class="sheet-sub manual-warn">Без точных будильников уведомление может опоздать.</p><button class="set-btn" data-url="nt-exact" style="margin-top:8px">Разрешить точное время</button>` : ""}
-       <button class="set-btn" data-url="nt-battery" style="margin-top:8px">Не ограничивать батарею</button>
-       ${native() && !native()!.canNotify() ? `<p class="sheet-sub manual-warn">Уведомления для приложения запрещены в системе.</p><button class="set-btn" data-url="nt-perm" style="margin-top:8px">Разрешить в настройках телефона</button>` : ""}
+       ${native() ? `<button class="set-btn" data-url="nt-battery" style="margin-top:8px">Не ограничивать батарею</button>` : ""}
+       ${(native() && !native()!.canNotify()) || (isIOS && !iosCanNotify) ? `<p class="sheet-sub manual-warn">Уведомления для приложения запрещены в системе.</p><button class="set-btn" data-url="nt-perm" style="margin-top:8px">Разрешить в настройках телефона</button>` : ""}
        <p class="sheet-sub">Сводка готовится, когда открываешь приложение, и приходит в выбранное время по времени телефона.</p>`
            : ""
        }`;
@@ -2194,20 +2198,34 @@ function showSettings(keepScroll = false) {
         return showSettings(true);
       }
       if (key === "nt-test") {
-        native()?.askNotifications();
-        ntDiag = native()?.testNotify("Проверка", "Если ты это видишь, уведомления работают") ?? "";
+        if (native()) {
+          native()!.askNotifications();
+          ntDiag = native()!.testNotify("Проверка", "Если ты это видишь, уведомления работают");
+        } else if (isIOS) {
+          ntDiag = await invoke<string>("ios_test_notify", {
+            title: "Проверка",
+            text: "Если ты это видишь, уведомления работают",
+          }).catch((e) => String(e));
+          iosCanNotify = await invoke<boolean>("ios_can_notify").catch(() => iosCanNotify);
+        }
         return showSettings(true);
       }
       if (key === "nt-exact") return native()?.openExactSettings();
       if (key === "nt-battery") return native()?.openBatterySettings();
       if (key === "nt-perm") {
-        native()?.openNotificationSettings();
+        if (native()) native()!.openNotificationSettings();
+        else if (isIOS) void invoke("ios_open_notification_settings").catch(() => {});
         return;
       }
       if (key.startsWith("nt-")) {
         if (key === "nt-on") {
           notifyCfg.on = !notifyCfg.on;
-          if (notifyCfg.on) native()?.askNotifications();
+          if (notifyCfg.on) {
+            if (native()) native()!.askNotifications();
+            else if (isIOS) {
+              iosCanNotify = await invoke<boolean>("ios_ask_notifications").catch(() => false);
+            }
+          }
         } else if (key === "nt-hw") notifyCfg.hw = !notifyCfg.hw;
         else if (key === "nt-notes") notifyCfg.notes = !notifyCfg.notes;
         store.set("notify", notifyCfg);
@@ -2273,8 +2291,12 @@ function scheduleNotify() {
 
 async function buildNotifications() {
   const n = native();
-  if (!n) return;
-  if (!notifyCfg.on || (!notifyCfg.hw && !notifyCfg.notes)) return n.cancelAll();
+  if (!n && !isIOS) return;
+  if (!notifyCfg.on || (!notifyCfg.hw && !notifyCfg.notes)) {
+    if (n) n.cancelAll();
+    else void invoke("ios_cancel_notify").catch(() => {});
+    return;
+  }
   try {
     const land = await getWeekData(null, null);
     const weeks = [land];
@@ -2320,7 +2342,8 @@ async function buildNotifications() {
       const date = `${Number(target.iso.slice(8, 10))} ${MONTHS_GEN[Number(target.iso.slice(5, 7)) - 1]}`;
       out.push({ at: d.getTime(), title: `${when}, ${date}`, text: parts.join("\n\n") });
     }
-    n.schedule(JSON.stringify(out));
+    if (n) n.schedule(JSON.stringify(out));
+    else if (isIOS) void invoke("ios_schedule_notify", { items: out }).catch(() => {});
   } catch (e) {
     console.error("notify", e);
   }

@@ -714,6 +714,157 @@ async fn open_attachment(
     Ok(())
 }
 
+// --- iOS NATIVE (haptics + local notifications) ---
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct IosHapticArgs {
+    kind: String,
+    level: u8,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Deserialize)]
+struct IosBoolRes {
+    allowed: bool,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct IosTestNotifyArgs {
+    title: String,
+    text: String,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Deserialize)]
+struct IosStatusRes {
+    status: String,
+}
+
+#[derive(Serialize, Deserialize)]
+struct IosNotifyItem {
+    at: f64,
+    title: String,
+    text: String,
+}
+
+#[cfg(target_os = "ios")]
+#[derive(Serialize)]
+struct IosScheduleArgs {
+    items: Vec<IosNotifyItem>,
+}
+
+#[tauri::command]
+fn ios_haptic(kind: String, level: u8, app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<()>("haptic", IosHapticArgs { kind, level })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (kind, level, app);
+    Ok(())
+}
+
+#[tauri::command]
+fn ios_ask_notifications(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let res = app
+            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<IosBoolRes>("askNotifications", ())
+            .map_err(|e| e.to_string())?;
+        return Ok(res.allowed);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn ios_can_notify(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let res = app
+            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<IosBoolRes>("canNotify", ())
+            .map_err(|e| e.to_string())?;
+        return Ok(res.allowed);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = app;
+        Ok(false)
+    }
+}
+
+#[tauri::command]
+fn ios_open_notification_settings(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<()>("openNotificationSettings", ())
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = app;
+    Ok(())
+}
+
+#[tauri::command]
+fn ios_test_notify(title: String, text: String, app: tauri::AppHandle) -> Result<String, String> {
+    #[cfg(target_os = "ios")]
+    {
+        let res = app
+            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<IosStatusRes>("testNotify", IosTestNotifyArgs { title, text })
+            .map_err(|e| e.to_string())?;
+        return Ok(res.status);
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
+        let _ = (title, text, app);
+        Ok(String::new())
+    }
+}
+
+#[tauri::command]
+fn ios_schedule_notify(items: Vec<IosNotifyItem>, app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<()>("schedule", IosScheduleArgs { items })
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = (items, app);
+    Ok(())
+}
+
+#[tauri::command]
+fn ios_cancel_notify(app: tauri::AppHandle) -> Result<(), String> {
+    #[cfg(target_os = "ios")]
+    {
+        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
+            .0
+            .run_mobile_plugin::<()>("cancelAll", ())
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(target_os = "ios"))]
+    let _ = app;
+    Ok(())
+}
+
 // --- SELF-UPDATE (GitHub releases) ---
 
 const RELEASES_API: &str = "https://api.github.com/repos/Kingifix/schools-bye/releases/latest";
@@ -1453,6 +1604,13 @@ pub fn run() {
             install_update,
             app_version,
             invalidate_weeks,
+            ios_haptic,
+            ios_ask_notifications,
+            ios_can_notify,
+            ios_open_notification_settings,
+            ios_test_notify,
+            ios_schedule_notify,
+            ios_cancel_notify,
             fetch_final
         ])
         .run(tauri::generate_context!())
