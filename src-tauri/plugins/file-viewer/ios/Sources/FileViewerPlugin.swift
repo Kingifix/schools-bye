@@ -31,6 +31,9 @@ struct ScheduleArgs: Decodable {
 
 class FileViewerPlugin: Plugin, QLPreviewControllerDataSource, UNUserNotificationCenterDelegate {
   private var previewURL: URL?
+  private lazy var lightGen = UIImpactFeedbackGenerator(style: .light)
+  private lazy var mediumGen = UIImpactFeedbackGenerator(style: .medium)
+  private lazy var heavyGen = UIImpactFeedbackGenerator(style: .heavy)
 
   override init() {
     super.init()
@@ -93,21 +96,19 @@ class FileViewerPlugin: Plugin, QLPreviewControllerDataSource, UNUserNotificatio
   @objc public func haptic(_ invoke: Invoke) {
     do {
       let args = try invoke.parseArgs(HapticArgs.self)
+      invoke.resolve()
       if args.level <= 0 {
-        invoke.resolve()
         return
       }
       DispatchQueue.main.async {
-        let style: UIImpactFeedbackGenerator.FeedbackStyle
+        let gen: UIImpactFeedbackGenerator
         if args.kind == "thud" {
-          style = .heavy
+          gen = self.heavyGen
         } else {
-          style = args.level >= 2 ? .medium : .light
+          gen = args.level >= 2 ? self.mediumGen : self.lightGen
         }
-        let gen = UIImpactFeedbackGenerator(style: style)
-        gen.prepare()
         gen.impactOccurred()
-        invoke.resolve()
+        gen.prepare()
       }
     } catch {
       invoke.reject(error.localizedDescription)

@@ -126,7 +126,7 @@ jobs:
   build-ios:
     needs: check
     if: needs.check.outputs.exists == 'false'
-    runs-on: macos-latest
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
 

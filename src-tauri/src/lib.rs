@@ -755,31 +755,37 @@ struct IosScheduleArgs {
     items: Vec<IosNotifyItem>,
 }
 
-#[tauri::command]
-fn ios_haptic(kind: String, level: u8, app: tauri::AppHandle) -> Result<(), String> {
-    #[cfg(target_os = "ios")]
-    {
+#[cfg(target_os = "ios")]
+async fn ios_call<T, A>(app: tauri::AppHandle, cmd: &'static str, args: A) -> Result<T, String>
+where
+    T: serde::de::DeserializeOwned + Send + 'static,
+    A: serde::Serialize + Send + 'static,
+{
+    tokio::task::spawn_blocking(move || {
         app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
             .0
-            .run_mobile_plugin::<()>("haptic", IosHapticArgs { kind, level })
-            .map_err(|e| e.to_string())?;
-    }
-    #[cfg(not(target_os = "ios"))]
-    let _ = (kind, level, app);
-    Ok(())
+            .run_mobile_plugin::<T>(cmd, args)
+            .map_err(|e| e.to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn ios_ask_notifications(app: tauri::AppHandle) -> Result<bool, String> {
+async fn ios_haptic(kind: String, level: u8, app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "ios")]
+    return ios_call(app, "haptic", IosHapticArgs { kind, level }).await;
+    #[cfg(not(target_os = "ios"))]
     {
-        let res = app
-            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<IosBoolRes>("askNotifications", ())
-            .map_err(|e| e.to_string())?;
-        return Ok(res.allowed);
+        let _ = (kind, level, app);
+        Ok(())
     }
+}
+
+#[tauri::command]
+async fn ios_ask_notifications(app: tauri::AppHandle) -> Result<bool, String> {
+    #[cfg(target_os = "ios")]
+    return ios_call::<IosBoolRes, _>(app, "askNotifications", ()).await.map(|r| r.allowed);
     #[cfg(not(target_os = "ios"))]
     {
         let _ = app;
@@ -788,16 +794,9 @@ fn ios_ask_notifications(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn ios_can_notify(app: tauri::AppHandle) -> Result<bool, String> {
+async fn ios_can_notify(app: tauri::AppHandle) -> Result<bool, String> {
     #[cfg(target_os = "ios")]
-    {
-        let res = app
-            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<IosBoolRes>("canNotify", ())
-            .map_err(|e| e.to_string())?;
-        return Ok(res.allowed);
-    }
+    return ios_call::<IosBoolRes, _>(app, "canNotify", ()).await.map(|r| r.allowed);
     #[cfg(not(target_os = "ios"))]
     {
         let _ = app;
@@ -806,30 +805,22 @@ fn ios_can_notify(app: tauri::AppHandle) -> Result<bool, String> {
 }
 
 #[tauri::command]
-fn ios_open_notification_settings(app: tauri::AppHandle) -> Result<(), String> {
+async fn ios_open_notification_settings(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "ios")]
-    {
-        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<()>("openNotificationSettings", ())
-            .map_err(|e| e.to_string())?;
-    }
+    return ios_call(app, "openNotificationSettings", ()).await;
     #[cfg(not(target_os = "ios"))]
-    let _ = app;
-    Ok(())
+    {
+        let _ = app;
+        Ok(())
+    }
 }
 
 #[tauri::command]
-fn ios_test_notify(title: String, text: String, app: tauri::AppHandle) -> Result<String, String> {
+async fn ios_test_notify(title: String, text: String, app: tauri::AppHandle) -> Result<String, String> {
     #[cfg(target_os = "ios")]
-    {
-        let res = app
-            .state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<IosStatusRes>("testNotify", IosTestNotifyArgs { title, text })
-            .map_err(|e| e.to_string())?;
-        return Ok(res.status);
-    }
+    return ios_call::<IosStatusRes, _>(app, "testNotify", IosTestNotifyArgs { title, text })
+        .await
+        .map(|r| r.status);
     #[cfg(not(target_os = "ios"))]
     {
         let _ = (title, text, app);
@@ -838,31 +829,25 @@ fn ios_test_notify(title: String, text: String, app: tauri::AppHandle) -> Result
 }
 
 #[tauri::command]
-fn ios_schedule_notify(items: Vec<IosNotifyItem>, app: tauri::AppHandle) -> Result<(), String> {
+async fn ios_schedule_notify(items: Vec<IosNotifyItem>, app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "ios")]
-    {
-        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<()>("schedule", IosScheduleArgs { items })
-            .map_err(|e| e.to_string())?;
-    }
+    return ios_call(app, "schedule", IosScheduleArgs { items }).await;
     #[cfg(not(target_os = "ios"))]
-    let _ = (items, app);
-    Ok(())
+    {
+        let _ = (items, app);
+        Ok(())
+    }
 }
 
 #[tauri::command]
-fn ios_cancel_notify(app: tauri::AppHandle) -> Result<(), String> {
+async fn ios_cancel_notify(app: tauri::AppHandle) -> Result<(), String> {
     #[cfg(target_os = "ios")]
-    {
-        app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>()
-            .0
-            .run_mobile_plugin::<()>("cancelAll", ())
-            .map_err(|e| e.to_string())?;
-    }
+    return ios_call(app, "cancelAll", ()).await;
     #[cfg(not(target_os = "ios"))]
-    let _ = app;
-    Ok(())
+    {
+        let _ = app;
+        Ok(())
+    }
 }
 
 // --- SELF-UPDATE (GitHub releases) ---
