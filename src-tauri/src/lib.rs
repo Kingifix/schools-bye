@@ -694,7 +694,18 @@ async fn open_attachment(
             )
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(target_os = "ios")]
+    {
+        let viewer = app.state::<tauri_plugin_file_viewer::FileViewer<tauri::Wry>>();
+        viewer
+            .0
+            .run_mobile_plugin::<()>(
+                if share.unwrap_or(false) { "share" } else { "open" },
+                OpenFileArgs { path: path.to_string_lossy().into_owned(), mime },
+            )
+            .map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         let _ = (mime, share);
         use tauri_plugin_opener::OpenerExt;
@@ -788,9 +799,10 @@ async fn check_update(app: tauri::AppHandle, state: tauri::State<'_, AppState>) 
         (Some(latest), Some(cur)) if latest > cur => cur,
         _ => return Ok(None),
     };
+    let ext = if cfg!(target_os = "ios") { ".ipa" } else { ".apk" };
     let Some(asset) = v["assets"]
         .as_array()
-        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(".apk"))))
+        .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(ext))))
     else {
         return Ok(None);
     };
@@ -825,6 +837,14 @@ async fn install_update(url: String, sha256: String, app: tauri::AppHandle, stat
     if sha256.len() != 64 {
         return Err("UPDATE_VERIFY: no checksum".into());
     }
+    #[cfg(target_os = "ios")]
+    {
+        let _ = (sha256, state);
+        use tauri_plugin_opener::OpenerExt;
+        return app.opener().open_url(&url, None::<&str>).map_err(|e| e.to_string());
+    }
+    #[cfg(not(target_os = "ios"))]
+    {
     let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("update");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -882,10 +902,11 @@ async fn install_update(url: String, sha256: String, app: tauri::AppHandle, stat
             .run_mobile_plugin::<()>("install", OpenFileArgs { path: path.to_string_lossy().into_owned(), mime: None })
             .map_err(|e| e.to_string())?;
     }
-    #[cfg(not(target_os = "android"))]
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
     {
         use tauri_plugin_opener::OpenerExt;
         app.opener().open_path(path.to_string_lossy(), None::<&str>).map_err(|e| e.to_string())?;
+    }
     }
     Ok(())
 }
@@ -1167,6 +1188,18 @@ async fn peek_quarter(state: &AppState, s: &Session, quarter_id: &str) -> Result
 }
 
 #[tauri::command]
+fn invalidate_weeks(week_ids: Vec<String>, app: tauri::AppHandle, state: tauri::State<'_, AppState>) {
+    if week_ids.is_empty() {
+        return;
+    }
+    let mut guard = state.weeks.lock().unwrap();
+    let cache = weeks_cache(&app, &mut guard);
+    cache.retain(|k, _| !week_ids.iter().any(|w| k.ends_with(&format!("/{w}"))));
+    drop(guard);
+    persist_weeks(&app, &state);
+}
+
+#[tauri::command]
 async fn fetch_final(
     force: Option<bool>,
     app: tauri::AppHandle,
@@ -1391,6 +1424,8 @@ pub fn run() {
         .plugin(tauri_plugin_store::Builder::new().build());
     #[cfg(target_os = "android")]
     let builder = builder.plugin(file_viewer_plugin());
+    #[cfg(target_os = "ios")]
+    let builder = builder.plugin(tauri_plugin_file_viewer::init());
 
     builder
         .setup(move |app| {
@@ -1417,6 +1452,7 @@ pub fn run() {
             check_update,
             install_update,
             app_version,
+            invalidate_weeks,
             fetch_final
         ])
         .run(tauri::generate_context!())

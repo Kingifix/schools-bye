@@ -750,6 +750,35 @@ async function checkNewMarks(force = false) {
     return;
   }
   $("marks-btn").classList.toggle("show", newMarks.length > 0);
+  if (newMarks.length > 0) {
+    const sig = JSON.stringify(newMarks.map((m) => [m.date, m.subject, m.value]));
+    if (sig !== store.get<string>("marks-sig")) {
+      store.set("marks-sig", sig);
+      lastFinalAt = 0;
+      store.set("final-at", 0);
+      const weekIds = Array.from(
+        new Set(
+          newMarks
+            .map((m) => parseRuDate(m.date))
+            .filter((iso): iso is string => Boolean(iso))
+            .map(mondayOf),
+        ),
+      );
+      if (weekIds.length > 0) {
+        invoke("invalidate_weeks", { weekIds }).catch(() => {});
+      }
+      if (view.kind === "final") {
+        void showFinal(false);
+      } else if (
+        view.kind === "chapter" &&
+        currentQuarterId &&
+        currentWeekId &&
+        (currentIsLanding || weekIds.includes(currentWeekId))
+      ) {
+        void fetchWeek(currentQuarterId, currentIsLanding ? null : currentWeekId, { keepScroll: true, force: true });
+      }
+    }
+  }
 }
 
 $("marks-btn").addEventListener("click", () => {

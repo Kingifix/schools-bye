@@ -1,6 +1,6 @@
 [package]
 name = "schools-bye"
-version = "0.6.1"
+version = "0.6.2"
 description = "schools.by alternative"
 authors = ["jk"]
 edition = "2021"
@@ -30,6 +30,9 @@ scraper = "0.27.0"
 regex = "1.13.1"
 url = "2.5.8"
 tauri-plugin-store = "2.4.4"
+
+[target.'cfg(target_os = "ios")'.dependencies]
+tauri-plugin-file-viewer = { path = "plugins/file-viewer" }
 
 # Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
 [profile.release]

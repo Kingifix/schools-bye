@@ -1,5 +1,5 @@
-# Builds a signed APK and publishes a GitHub release whenever the version in
-# package.json changes on main (or on manual run). Bump the version -> push -> done.
+# Builds a signed APK and an unsigned IPA (for SideStore) and publishes a GitHub
+# release whenever the version in package.json changes on main (or on manual run).
 name: release
 
 on:
@@ -15,14 +15,14 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
-    env:
-      NDK_VERSION: 27.2.12479018
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0 # tags + history for the changelog
 
       - name: Read version
         id: v
@@ -39,11 +39,18 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
-      - if: steps.v.outputs.exists == 'false'
-        uses: oven-sh/setup-bun@v2
+  build-android:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    env:
+      NDK_VERSION: 27.2.12479018
+    steps:
+      - uses: actions/checkout@v4
 
-      - if: steps.v.outputs.exists == 'false'
-        uses: actions/setup-java@v4
+      - uses: oven-sh/setup-bun@v2
+
+      - uses: actions/setup-java@v4
         with:
           distribution: temurin
           java-version: 17
@@ -53,7 +60,6 @@ jobs:
             src-tauri/gen/android/**/gradle-wrapper.properties
 
       - name: Cache bun packages
-        if: steps.v.outputs.exists == 'false'
         uses: actions/cache@v4
         with:
           path: ~/.bun/install/cache
@@ -62,7 +68,6 @@ jobs:
 
       - name: Cache NDK
         id: ndk-cache
-        if: steps.v.outputs.exists == 'false'
         uses: actions/cache@v4
         with:
           path: /usr/local/lib/android/sdk/ndk/${{ env.NDK_VERSION }}
@@ -70,7 +75,6 @@ jobs:
 
       # The runner ships the Android SDK; only the NDK version has to match.
       - name: Install NDK
-        if: steps.v.outputs.exists == 'false'
         run: |
           if [ "${{ steps.ndk-cache.outputs.cache-hit }}" != "true" ]; then
             SDKMANAGER="$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin | sort -V | tail -1)/sdkmanager"
@@ -78,20 +82,17 @@ jobs:
           fi
           echo "NDK_HOME=$ANDROID_HOME/ndk/$NDK_VERSION" >> "$GITHUB_ENV"
 
-      - if: steps.v.outputs.exists == 'false'
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-linux-android
 
-      - if: steps.v.outputs.exists == 'false'
-        uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri
           shared-key: android-aarch64
           cache-on-failure: true
 
       - name: Signing key
-        if: steps.v.outputs.exists == 'false'
         run: |
           echo "$ANDROID_KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/release.jks"
           cat > src-tauri/gen/android/keystore.properties <<EOF
@@ -105,43 +106,111 @@ jobs:
           ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
 
       - name: Build APK
-        if: steps.v.outputs.exists == 'false'
         run: |
           bun install --frozen-lockfile
           bun tauri android build --apk --target aarch64
           mkdir -p out
           cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
-            "out/schools.bye-${{ steps.v.outputs.version }}.apk"
+            "out/schools.bye-${{ needs.check.outputs.version }}.apk"
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: android-apk
+          path: out/*.apk
+
+  build-ios:
+    needs: check
+    if: needs.check.outputs.exists == 'false'
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Cache bun packages
+        uses: actions/cache@v4
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ hashFiles('bun.lock') }}
+          restore-keys: bun-${{ runner.os }}-
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          shared-key: ios-aarch64
+          cache-on-failure: true
+
+      - name: Build unsigned IPA
+        run: |
+          bun install --frozen-lockfile
+          bun tauri ios init --ci
+          XCODEPROJ=$(find src-tauri/gen/apple -maxdepth 1 -name '*.xcodeproj' | head -1)
+          SCHEME=$(xcodebuild -list -project "$XCODEPROJ" | awk '/Schemes:/{getline; gsub(/^[ \t]+/, ""); print; exit}')
+          xcodebuild -project "$XCODEPROJ" \
+            -scheme "$SCHEME" \
+            -configuration release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath build/ios \
+            CODE_SIGN_IDENTITY="" \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          APP_PATH=$(find build/ios/Build/Products -maxdepth 2 -name '*.app' | head -1)
+          mkdir -p Payload out
+          cp -r "$APP_PATH" Payload/
+          zip -r "out/schools.bye-${{ needs.check.outputs.version }}.ipa" Payload
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ios-ipa
+          path: out/*.ipa
+
+  release:
+    needs: [check, build-android, build-ios]
+    if: needs.check.outputs.exists == 'false'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0 # tags + history for the changelog
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: out
+          merge-multiple: true
 
       # Notes: what changed (commits since the previous release) first, then the checks.
       - name: Release notes
-        if: steps.v.outputs.exists == 'false'
         run: |
-          PREV=$(git tag --list 'v*' --sort=-v:refname | grep -vx "${{ steps.v.outputs.tag }}" | head -1)
+          PREV=$(git tag --list 'v*' --sort=-v:refname | grep -vx "${{ needs.check.outputs.tag }}" | head -1)
           RANGE=${PREV:+$PREV..}HEAD
           {
             echo "### Что нового"
             echo
             # Hand-written notes for this version win over the commit list.
-            HAND=".github/notes/${{ steps.v.outputs.tag }}.md"
+            HAND=".github/notes/${{ needs.check.outputs.tag }}.md"
             if [ -f "$HAND" ]; then cat "$HAND"; else
             git log --no-merges --format='%s' "$RANGE" \
               | grep -vE '^(ci|chore|deps|build|docs)(\(.*\))?:' \
               | sed -E 's/^[a-z]+(\([^)]*\))?: //; s/^/- /' || true
             fi
             echo
-            [ -n "$PREV" ] && echo "[Все изменения]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREV...${{ steps.v.outputs.tag }})" && echo
-            python3 .github/scripts/report.py "out/schools.bye-${{ steps.v.outputs.version }}.apk"
+            [ -n "$PREV" ] && echo "[Все изменения]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREV...${{ needs.check.outputs.tag }})" && echo
+            python3 .github/scripts/report.py out/*.apk out/*.ipa
           } > notes.md
           cat notes.md
         env:
           VT_API_KEY: ${{ secrets.VT_API_KEY }}
 
       - name: Publish release
-        if: steps.v.outputs.exists == 'false'
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ steps.v.outputs.tag }}
-          name: schools.bye ${{ steps.v.outputs.version }}
+          tag_name: ${{ needs.check.outputs.tag }}
+          name: schools.bye ${{ needs.check.outputs.version }}
           body_path: notes.md
-          files: out/*.apk
+          files: out/*
