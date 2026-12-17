@@ -541,7 +541,6 @@ version = "0.4.47"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "84f840cff84d10085260e460023934d0af699e71212b09b2a41452e8bd9cda43"
 dependencies = [
- "brotli",
  "compression-core",
  "flate2",
  "memchr",
@@ -3338,7 +3337,7 @@ dependencies = [
 
 [[package]]
 name = "schools-bye"
-version = "0.6.1"
+version = "0.6.2"
 dependencies = [
  "hmac",
  "regex",

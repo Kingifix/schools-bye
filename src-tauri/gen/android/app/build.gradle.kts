@@ -26,6 +26,14 @@ android {
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
     }
+    androidResources {
+        localeFilters += listOf("ru", "en")
+    }
+    packaging {
+        jniLibs {
+            useLegacyPackaging = true
+        }
+    }
     signingConfigs {
         create("release") {
             val keystorePropertiesFile = rootProject.file("keystore.properties")
@@ -54,6 +62,7 @@ android {
         }
         getByName("release") {
             signingConfig = signingConfigs.getByName("release")
+            isShrinkResources = true
             optimization {
                enable = true
             }

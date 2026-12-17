@@ -118,6 +118,11 @@ jobs:
           cp src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk \
             "out/schools.bye-${{ needs.check.outputs.version }}.apk"
 
+      - name: Submit APK to VirusTotal
+        run: '[ -n "$VT_API_KEY" ] && python3 .github/scripts/report.py --submit-only out/*.apk || true'
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+
       - uses: actions/upload-artifact@v4
         with:
           name: android-apk
@@ -127,6 +132,9 @@ jobs:
     needs: check
     if: needs.check.outputs.exists == 'false'
     runs-on: macos-15
+    env:
+      HOMEBREW_NO_AUTO_UPDATE: 1
+      HOMEBREW_NO_INSTALL_CLEANUP: 1
     steps:
       - uses: actions/checkout@v4
 
@@ -149,6 +157,17 @@ jobs:
           shared-key: ios-aarch64
           cache-on-failure: true
 
+      - name: Cache Xcode & SwiftPM
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/Library/Caches/org.swift.swiftpm
+            ~/Library/org.swift.swiftpm
+            ~/Library/Caches/Homebrew
+            ~/Library/Developer/Xcode/DerivedData
+          key: ios-xcode-${{ runner.os }}-${{ hashFiles('src-tauri/Cargo.lock', 'src-tauri/plugins/**') }}
+          restore-keys: ios-xcode-${{ runner.os }}-
+
       - name: Build unsigned IPA
         run: |
           bun install --frozen-lockfile
@@ -156,7 +175,7 @@ jobs:
           cp -f src-tauri/icons/ios/*.png src-tauri/gen/apple/Assets.xcassets/AppIcon.appiconset/
           python3 -c '
           p = "src-tauri/gen/apple/schools-bye.xcodeproj/project.pbxproj"
-          s = open(p).read().replace("buildSettings = {", "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";")
+          s = open(p).read().replace("buildSettings = {", "buildSettings = {\n\t\t\t\tCODE_SIGNING_ALLOWED = NO;\n\t\t\t\tCODE_SIGNING_REQUIRED = NO;\n\t\t\t\tCODE_SIGN_IDENTITY = \"\";\n\t\t\t\tDEBUG_INFORMATION_FORMAT = dwarf;")
           open(p, "w").write(s)
           '
           bun tauri ios build --ci || true
@@ -202,7 +221,10 @@ jobs:
             fi
             echo
             [ -n "$PREV" ] && echo "[Все изменения]($GITHUB_SERVER_URL/$GITHUB_REPOSITORY/compare/$PREV...${{ needs.check.outputs.tag }})" && echo
-            python3 .github/scripts/report.py out/*.apk out/*.ipa
+          } > notes-base.md
+          {
+            cat notes-base.md
+            python3 .github/scripts/report.py --no-wait --save-state vt-state.json out/*.apk out/*.ipa
           } > notes.md
           cat notes.md
         env:
@@ -215,3 +237,17 @@ jobs:
           name: schools.bye ${{ needs.check.outputs.version }}
           body_path: notes.md
           files: out/*
+
+      - name: Update VirusTotal results
+        run: |
+          if [ -n "$VT_API_KEY" ] && python3 -c 'import json,sys; d=json.load(open("vt-state.json")); sys.exit(0 if any(i.get("aid") and i.get("stats") is None and i.get("vt_line") is None for i in d) else 1)'; then
+            {
+              cat notes-base.md
+              python3 .github/scripts/report.py --wait-state vt-state.json
+            } > notes.md
+            gh release edit "${{ needs.check.outputs.tag }}" --notes-file notes.md
+            cat notes.md
+          fi
+        env:
+          VT_API_KEY: ${{ secrets.VT_API_KEY }}
+          GH_TOKEN: ${{ github.token }}
