@@ -26,23 +26,19 @@
     <main>
       <section id="schedule-view">
         <div id="schedule"></div>
-        <div class="page-foot">
-          <button id="chrono-btn" class="foot-btn foot-wide" aria-label="Хронология">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v4.5h4.5"/><path d="M12 7.5V12l3 2"/></svg>
-            <span>Хронология</span>
-          </button>
-          <div class="foot-row">
-          <button id="settings-btn" class="foot-btn" aria-label="Настройки">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
-          </button>
-          <button id="logout-btn" class="foot-btn" aria-label="Выйти">
-            <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
-          </button>
-          </div>
-        </div>
       </section>
 
       <section id="chrono-view" hidden>
+        <div class="chrono-bar">
+          <button id="chrono-back" class="chrono-back" aria-label="Назад к расписанию">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M15 18l-6-6 6-6"/></svg>
+            <span>Расписание</span>
+          </button>
+          <button id="chrono-filter-btn" class="chrono-filter-btn" aria-haspopup="true">
+            <span id="chrono-filter-label">Все предметы</span>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+        </div>
         <div id="chrono-list"></div>
         <p id="chrono-status" class="chrono-status"></p>
         <div id="chrono-sentinel"></div>
@@ -50,32 +46,47 @@
 
       <section id="final-view" hidden>
         <div class="final-toolbar">
-          <p id="final-status" class="final-status"></p>
           <button id="final-goal" class="final-reload final-goal">
-            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5" fill="currentColor"/></svg>
             <span id="goal-label">Цель</span>
           </button>
-          <button id="final-reload" class="final-reload">
-            <img src="/src/assets/icons/refresh.svg" alt="" />
-            <span>Пересчитать</span>
+          <button id="final-add-mark" class="final-reload">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"><path d="M12 5v14M5 12h14"/></svg>
+            <span>Отметка</span>
           </button>
+          <div class="final-toolbar-right">
+            <button id="final-help" class="final-icon-btn" aria-label="Обозначения">?</button>
+            <button id="final-reload" class="final-icon-btn" aria-label="Пересчитать">
+              <img src="/src/assets/icons/refresh.svg" alt="" />
+            </button>
+          </div>
+          <p id="final-status" class="final-status"></p>
         </div>
-        <h2 id="current-title" class="section-title"></h2>
-        <div id="current-wrap"></div>
-        <h2 class="section-title">Итоговые</h2>
-        <div id="final-table-wrap" class="final-table-wrap"></div>
-        <p class="final-legend">
-          <span class="legend-chip">8.40</span> — учитель ещё не выставил: среднее по отметкам за недели или прогноз schools.by
-        </p>
-        <p class="final-legend">
-          <span class="legend-chip own">9</span> — твоя отметка, внесённая вручную: есть только в приложении, учитывается в среднем и прогнозе
-        </p>
-        <button id="add-mark" class="set-btn add-mark">
-          <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 0 1 3 3L7 19l-4 1 1-4L16.5 3.5z"/></svg>
-          <span>Внести отметку</span>
-        </button>
+
+        <div id="final-current-pane">
+          <div id="current-wrap"></div>
+        </div>
+
+        <div id="final-table-pane" hidden>
+          <div id="final-table-wrap" class="final-table-wrap"></div>
+        </div>
       </section>
+
+      <div id="page-foot" class="page-foot">
+        <button id="settings-btn" class="foot-btn" aria-label="Настройки">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
+        </button>
+        <button id="logout-btn" class="foot-btn" aria-label="Выйти">
+          <svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5"/><path d="M21 12H9"/></svg>
+        </button>
+      </div>
     </main>
+
+    <div id="ptr" class="ptr" aria-hidden="true">
+      <div class="ptr-circle">
+        <img src="/src/assets/icons/refresh.svg" alt="" />
+      </div>
+    </div>
 
     <div id="login-modal" class="login-modal hidden">
       <form class="login-box" id="login-form">
@@ -91,7 +102,6 @@
     <div id="sheet-backdrop" class="menu-backdrop"></div>
     <div id="sheet" class="sheet"></div>
     <div id="toast" class="toast"></div>
-    <div id="week-toast" class="toast week-toast"></div>
     <div id="scroll-thumb" class="scroll-thumb"></div>
 
     <div id="week-nav">
@@ -101,12 +111,18 @@
       <button id="prev-week" class="nav-btn" aria-label="Предыдущая неделя">
         <img src="/src/assets/icons/arrow-left.svg" alt="" />
       </button>
+      <button id="week-pill" class="week-pill" aria-label="Сегодня"></button>
       <button id="reload-pill" class="nav-btn" aria-label="Обновить">
         <img src="/src/assets/icons/refresh.svg" alt="" />
       </button>
       <button id="next-week" class="nav-btn" aria-label="Следующая неделя">
         <img src="/src/assets/icons/arrow-right.svg" alt="" />
       </button>
+    </div>
+
+    <div id="final-tabs" class="final-tabs hidden" role="tablist">
+      <button class="final-tab active" data-tab="current" role="tab">Четверть</button>
+      <button class="final-tab" data-tab="table" role="tab">Итоговые</button>
     </div>
   </body>
 </html>

@@ -239,18 +239,35 @@ fn parse_day(table: ElementRef, domain: &str) -> Day {
     Day { date, day_of_week, lessons }
 }
 
-/// subject -> numeric marks for one week.
-pub fn week_marks(week: &Week) -> Vec<(String, Vec<u8>)> {
-    let mut out: Vec<(String, Vec<u8>)> = Vec::new();
-    for lesson in week.days.iter().flat_map(|d| &d.lessons) {
-        let Some(mark) = &lesson.mark else { continue };
-        let nums = mark_numbers(mark);
-        if nums.is_empty() {
-            continue;
-        }
-        match out.iter_mut().find(|(s, _)| *s == lesson.subject) {
-            Some((_, v)) => v.extend(nums),
-            None => out.push((lesson.subject.clone(), nums)),
+#[derive(Serialize, Deserialize, Debug, Clone)]
+pub struct DatedMark {
+    pub v: u8,
+    pub dom: u8,
+}
+
+pub fn day_of_month(date: &str) -> u8 {
+    date.split(|c: char| !c.is_ascii_digit())
+        .find(|s| !s.is_empty())
+        .and_then(|s| s.parse::<u8>().ok())
+        .unwrap_or(0)
+}
+
+/// subject -> numeric marks (with day-of-month) for one week.
+pub fn week_marks(week: &Week) -> Vec<(String, Vec<DatedMark>)> {
+    let mut out: Vec<(String, Vec<DatedMark>)> = Vec::new();
+    for day in &week.days {
+        let dom = day_of_month(&day.date);
+        for lesson in &day.lessons {
+            let Some(mark) = &lesson.mark else { continue };
+            let nums = mark_numbers(mark);
+            if nums.is_empty() {
+                continue;
+            }
+            let dated: Vec<DatedMark> = nums.into_iter().map(|v| DatedMark { v, dom }).collect();
+            match out.iter_mut().find(|(s, _)| *s == lesson.subject) {
+                Some((_, v)) => v.extend(dated),
+                None => out.push((lesson.subject.clone(), dated)),
+            }
         }
     }
     out

@@ -1,13 +1,18 @@
 mod parse;
 
-use parse::{Attachment, DayDetails, NewMark, Quarter, Week};
+use parse::{Attachment, DatedMark, DayDetails, NewMark, Quarter, Week};
 use reqwest::header::{COOKIE, LOCATION};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, SystemTime};
 use tauri::{Emitter, Manager};
 use tauri_plugin_store::StoreExt;
+
+static CSRF_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r#"name=["']csrfmiddlewaretoken["']\s+value=["']([^"']+)"#).unwrap());
+static PUPIL_ID_RE: LazyLock<regex::Regex> =
+    LazyLock::new(|| regex::Regex::new(r"/pupil/(\d+)").unwrap());
 
 const UA: &str = "Mozilla/5.0 (X11; Linux x86_64; rv:154.0) Gecko/20100101 Firefox/154.0";
 const SESSION_EXPIRED: &str = "SESSION_EXPIRED";
@@ -109,14 +114,14 @@ async fn api_login(client: &reqwest::Client, username: &str, password: &str) -> 
 struct CachedWeek {
     prev: Option<String>,
     next: Option<String>,
-    marks: Vec<(String, Vec<u8>)>,
+    marks: Vec<(String, Vec<DatedMark>)>,
     /// Lessons per subject this week.
     #[serde(default)]
     lessons: Vec<(String, u8)>,
 }
 
 /// Bumped when CachedWeek gains data old entries lack (forces a one-time refetch).
-const WEEKS_KEY: &str = "weeks_v2";
+const WEEKS_KEY: &str = "weeks_v3";
 /// Timetables of quarters ahead, by quarter id: they rarely change, so fetched once (until a full recheck).
 const PEEKS_KEY: &str = "peeks_v1";
 
@@ -256,8 +261,7 @@ async fn site_login(
     let page = req.send().await.map_err(net)?;
     let csrf_cookie = cookie_value(&set_cookies(&page), "csrftoken").ok_or("csrftoken not found")?;
     let html = page.text().await.map_err(net)?;
-    let csrf_token = regex::Regex::new(r#"name=["']csrfmiddlewaretoken["']\s+value=["']([^"']+)"#)
-        .unwrap()
+    let csrf_token = CSRF_RE
         .captures(&html)
         .map(|c| c[1].to_string())
         .unwrap_or_else(|| csrf_cookie.clone());
@@ -302,7 +306,7 @@ async fn site_login(
 
 /// Numeric id from a `/pupil/{id}` path, ignoring any prefix (e.g. `/m/pupil/123/`).
 fn pupil_id_in(path: &str) -> Option<String> {
-    regex::Regex::new(r"/pupil/(\d+)").unwrap().captures(path).map(|c| c[1].to_string())
+    PUPIL_ID_RE.captures(path).map(|c| c[1].to_string())
 }
 
 /// Follows the post-login redirects to the pupil page. The redirect isn't always
@@ -330,7 +334,7 @@ async fn resolve_pupil(client: &reqwest::Client, cookie: &str, location: &str) -
 }
 
 #[tauri::command]
-async fn restore_session(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<bool, String> {
+async fn restore_session(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<Option<String>, String> {
     let store = app.store("session.json").map_err(|e| e.to_string())?;
     let get = |k: &str| store.get(k).and_then(|v| v.as_str().map(str::to_string));
     // Sessions saved before resolve_pupil may hold a wrong pupil id: ask to log in again.
@@ -338,10 +342,10 @@ async fn restore_session(app: tauri::AppHandle, state: tauri::State<'_, AppState
     match (get("cookie"), get("pupil_id"), get("school_domain")) {
         (Some(cookie), Some(pupil_id), Some(domain)) if resolved => {
             let api_token = get("api_token");
-            *state.session.lock().unwrap() = Some(Session { cookie, pupil_id, domain, api_token });
-            Ok(true)
+            *state.session.lock().unwrap() = Some(Session { cookie, pupil_id: pupil_id.clone(), domain, api_token });
+            Ok(Some(pupil_id))
         }
-        _ => Ok(false),
+        _ => Ok(None),
     }
 }
 
@@ -386,6 +390,7 @@ fn weeks_cache<'a>(
         let store = app.store("weeks.json").ok();
         if let Some(st) = &store {
             st.delete("weeks"); // pre-v2 cache
+            st.delete("weeks_v2"); // pre-v3 cache
         }
         store
             .and_then(|s| s.get(WEEKS_KEY))
@@ -714,6 +719,62 @@ async fn open_attachment(
     Ok(())
 }
 
+fn dir_size(path: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(path) else { return 0 };
+    entries
+        .flatten()
+        .map(|e| {
+            let p = e.path();
+            if p.is_dir() {
+                dir_size(&p)
+            } else {
+                e.metadata().map(|m| m.len()).unwrap_or(0)
+            }
+        })
+        .sum()
+}
+
+/// Removes cached attachment folders untouched for more than 14 days.
+fn cleanup_old_attachments(app: &tauri::AppHandle) {
+    let Ok(root) = app.path().app_cache_dir().map(|d| d.join("attachments")) else { return };
+    let Ok(entries) = std::fs::read_dir(&root) else { return };
+    let max_age = Duration::from_secs(14 * 86400);
+    let now = SystemTime::now();
+    for entry in entries.flatten() {
+        let p = entry.path();
+        let old = entry
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| now.duration_since(t).ok())
+            .is_some_and(|age| age > max_age);
+        if old {
+            if p.is_dir() {
+                let _ = std::fs::remove_dir_all(&p);
+            } else {
+                let _ = std::fs::remove_file(&p);
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn attachments_cache_size(app: tauri::AppHandle) -> u64 {
+    app.path()
+        .app_cache_dir()
+        .map(|d| dir_size(&d.join("attachments")))
+        .unwrap_or(0)
+}
+
+#[tauri::command]
+fn clear_attachments_cache(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = app.path().app_cache_dir().map_err(|e| e.to_string())?.join("attachments");
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
 // --- iOS NATIVE (haptics + local notifications) ---
 
 #[cfg(target_os = "ios")]
@@ -854,7 +915,7 @@ async fn ios_cancel_notify(app: tauri::AppHandle) -> Result<(), String> {
 
 const RELEASES_API: &str = "https://api.github.com/repos/Kingifix/schools-bye/releases/latest";
 
-#[derive(Serialize)]
+#[derive(Serialize, Deserialize, Clone)]
 struct UpdateInfo {
     version: String,
     notes: String,
@@ -917,29 +978,67 @@ fn parse_version(v: &str) -> Option<(u32, u32, u32)> {
 /// Newer release than the installed app, if any.
 #[tauri::command]
 async fn check_update(app: tauri::AppHandle, state: tauri::State<'_, AppState>) -> Result<Option<UpdateInfo>, String> {
-    let resp = state
+    let current = app.package_info().version.to_string();
+    let upd_store = app.store("update.json").ok();
+    let cached_ver = upd_store.as_ref().and_then(|s| s.get("version")).and_then(|v| v.as_str().map(str::to_string));
+    let saved_etag = if cached_ver.as_deref() == Some(current.as_str()) {
+        upd_store.as_ref().and_then(|s| s.get("etag")).and_then(|v| v.as_str().map(str::to_string))
+    } else {
+        None
+    };
+
+    let mut req = state
         .client
         .get(RELEASES_API)
-        .header(reqwest::header::ACCEPT, "application/vnd.github+json")
-        .send()
-        .await
-        .map_err(|e| format!("NETWORK: {e}"))?;
+        .header(reqwest::header::ACCEPT, "application/vnd.github+json");
+    if let Some(etag) = &saved_etag {
+        req = req.header(reqwest::header::IF_NONE_MATCH, etag);
+    }
+    let resp = req.send().await.map_err(|e| format!("NETWORK: {e}"))?;
+    if resp.status() == reqwest::StatusCode::NOT_MODIFIED {
+        let cached: Option<UpdateInfo> = upd_store
+            .as_ref()
+            .and_then(|s| s.get("info"))
+            .and_then(|v| serde_json::from_value(v).ok())
+            .flatten();
+        return Ok(cached);
+    }
     if !resp.status().is_success() {
         return Ok(None);
     }
+    let new_etag = resp
+        .headers()
+        .get(reqwest::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
     let text = resp.text().await.map_err(|e| format!("NETWORK: {e}"))?;
     let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let tag = v["tag_name"].as_str().unwrap_or_default();
-    let current = app.package_info().version.to_string();
+
+    let save_cache = |info: &Option<UpdateInfo>| {
+        if let Some(st) = &upd_store {
+            if let Some(et) = &new_etag {
+                st.set("etag", serde_json::json!(et));
+            }
+            st.set("version", serde_json::json!(current));
+            st.set("info", serde_json::to_value(info).unwrap_or_default());
+            let _ = st.save();
+        }
+    };
+
     let cur = match (parse_version(tag), parse_version(&current)) {
         (Some(latest), Some(cur)) if latest > cur => cur,
-        _ => return Ok(None),
+        _ => {
+            save_cache(&None);
+            return Ok(None);
+        }
     };
     let ext = if cfg!(target_os = "ios") { ".ipa" } else { ".apk" };
     let Some(asset) = v["assets"]
         .as_array()
         .and_then(|a| a.iter().find(|x| x["name"].as_str().is_some_and(|n| n.ends_with(ext))))
     else {
+        save_cache(&None);
         return Ok(None);
     };
     // No checksum -> no update offered: the APK is never installed unverified.
@@ -948,19 +1047,22 @@ async fn check_update(app: tauri::AppHandle, state: tauri::State<'_, AppState>) 
         .and_then(|d| d.strip_prefix("sha256:"))
         .filter(|h| h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit()))
     else {
+        save_cache(&None);
         return Ok(None);
     };
     let notes = match skipped_notes(&state, cur, &v).await {
         Some(n) => n,
         None => v["body"].as_str().unwrap_or_default().to_string(),
     };
-    Ok(Some(UpdateInfo {
+    let info = Some(UpdateInfo {
         version: tag.trim_start_matches('v').to_string(),
         notes,
         url: asset["browser_download_url"].as_str().unwrap_or_default().to_string(),
         size: asset["size"].as_u64().unwrap_or(0),
         sha256: sha256.to_ascii_lowercase(),
-    }))
+    });
+    save_cache(&info);
+    Ok(info)
 }
 
 /// Downloads the APK (reporting progress), checks its SHA-256 and opens the system installer.
@@ -1012,24 +1114,33 @@ async fn install_update(url: String, sha256: String, app: tauri::AppHandle, stat
         return Err(format!("HTTP {}", resp.status()));
     }
     let total = resp.content_length().unwrap_or(0);
-    let mut bytes = Vec::with_capacity(total as usize);
+    let part_path = dir.join("schools.bye.apk.part");
+    let mut downloaded = 0u64;
     let mut last = 0u64;
-    while let Some(chunk) = resp.chunk().await.map_err(|e| format!("NETWORK: {e}"))? {
-        bytes.extend_from_slice(&chunk);
-        let pct = if total > 0 { bytes.len() as u64 * 100 / total } else { 0 };
-        if pct != last {
-            last = pct;
-            let _ = app.emit("update-progress", pct);
-        }
-    }
     {
         use sha2::{Digest, Sha256};
-        let got: String = Sha256::digest(&bytes).iter().map(|b| format!("{b:02x}")).collect();
+        use std::io::Write;
+        let file = std::fs::File::create(&part_path).map_err(|e| e.to_string())?;
+        let mut writer = std::io::BufWriter::new(file);
+        let mut hasher = Sha256::new();
+        while let Some(chunk) = resp.chunk().await.map_err(|e| format!("NETWORK: {e}"))? {
+            writer.write_all(&chunk).map_err(|e| e.to_string())?;
+            hasher.update(&chunk);
+            downloaded += chunk.len() as u64;
+            let pct = if total > 0 { downloaded * 100 / total } else { 0 };
+            if pct != last {
+                last = pct;
+                let _ = app.emit("update-progress", pct);
+            }
+        }
+        writer.flush().map_err(|e| e.to_string())?;
+        let got: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
         if !got.eq_ignore_ascii_case(&sha256) {
+            let _ = std::fs::remove_file(&part_path);
             return Err("UPDATE_VERIFY: checksum mismatch".into());
         }
     }
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&part_path, &path).map_err(|e| e.to_string())?;
 
     #[cfg(target_os = "android")]
     {
@@ -1081,12 +1192,21 @@ struct FinalRow {
     year: FinalCell,
 }
 
+#[derive(Serialize, Deserialize, Clone)]
+struct MarkRef {
+    v: u8,
+    week: String,
+    dom: u8,
+}
+
 #[derive(Serialize)]
 struct SubjectMarks {
     subject: String,
     marks: Vec<u8>,
+    mark_refs: Vec<MarkRef>,
     /// Half-year subjects: marks of the previous quarter of the same half.
     prev: Vec<u8>,
+    prev_refs: Vec<MarkRef>,
     half: bool,
     avg: f32,
 }
@@ -1141,17 +1261,21 @@ fn computed_cell(marks: &[u8]) -> FinalCell {
 /// Marks and lesson counts collected from one quarter.
 #[derive(Default, Clone, Serialize, Deserialize)]
 struct QuarterData {
-    marks: Vec<(String, Vec<u8>)>,
+    marks: Vec<(String, Vec<MarkRef>)>,
     /// Lessons per subject, one entry per week.
     weekly: Vec<Vec<(String, u8)>>,
 }
 
 impl QuarterData {
-    fn add(&mut self, marks: Vec<(String, Vec<u8>)>, lessons: Vec<(String, u8)>) {
+    fn add(&mut self, week_id: &str, marks: Vec<(String, Vec<DatedMark>)>, lessons: Vec<(String, u8)>) {
         for (subj, m) in marks {
+            let refs: Vec<MarkRef> = m
+                .into_iter()
+                .map(|dm| MarkRef { v: dm.v, week: week_id.to_string(), dom: dm.dom })
+                .collect();
             match self.marks.iter_mut().find(|(t, _)| *t == subj) {
-                Some((_, v)) => v.extend(m),
-                None => self.marks.push((subj, m)),
+                Some((_, v)) => v.extend(refs),
+                None => self.marks.push((subj, refs)),
             }
         }
         if !lessons.is_empty() {
@@ -1159,12 +1283,16 @@ impl QuarterData {
         }
     }
 
-    fn marks_of(&self, name: &str) -> Vec<u8> {
+    fn refs_of(&self, name: &str) -> Vec<MarkRef> {
         self.marks
             .iter()
             .filter(|(s, _)| s == name || parse::same_subject(s, name))
-            .flat_map(|(_, m)| m.iter().copied())
+            .flat_map(|(_, m)| m.iter().cloned())
             .collect()
+    }
+
+    fn marks_of(&self, name: &str) -> Vec<u8> {
+        self.refs_of(name).into_iter().map(|r| r.v).collect()
     }
 }
 
@@ -1201,7 +1329,7 @@ async fn crawl_quarter(
     let mut visited: Vec<String> = landing_id.iter().cloned().collect();
     // Weeks are collected in crawl order (landing, back, forward) but must be added in date order,
     // otherwise marks of a subject end up jumbled.
-    let mut pieces: Vec<(String, Vec<(String, Vec<u8>)>, Vec<(String, u8)>)> = vec![(
+    let mut pieces: Vec<(String, Vec<(String, Vec<DatedMark>)>, Vec<(String, u8)>)> = vec![(
         landing_id.clone().unwrap_or_else(parse::current_monday),
         parse::week_marks(&landing),
         parse::week_lessons(&landing),
@@ -1250,8 +1378,8 @@ async fn crawl_quarter(
         }
     }
     pieces.sort_by(|a, b| a.0.cmp(&b.0));
-    for (_, marks, lessons) in pieces {
-        data.add(marks, lessons);
+    for (wid, marks, lessons) in pieces {
+        data.add(&wid, marks, lessons);
     }
     persist_weeks(app, state);
     Ok(data)
@@ -1311,7 +1439,7 @@ async fn peek_quarter(state: &AppState, s: &Session, quarter_id: &str) -> Result
     let mut week = parse::parse_week(&state.get(&base).await?, &s.domain);
     let mut seen: Vec<String> = Vec::new();
     for _ in 0..5 {
-        data.add(Vec::new(), parse::week_lessons(&week));
+        data.add("", Vec::new(), parse::week_lessons(&week));
         if data.weekly.len() >= 2 {
             break;
         }
@@ -1515,19 +1643,21 @@ async fn fetch_final(
         let mut subjects: Vec<SubjectMarks> = names
             .into_iter()
             .map(|subject| {
-                let marks = cur.marks_of(&subject);
+                let mark_refs = cur.refs_of(&subject);
+                let marks: Vec<u8> = mark_refs.iter().map(|r| r.v).collect();
                 let h = ci / 2;
                 let half = match rows.iter().find(|r| row_matches(r, &subject)) {
                     Some(r) => r.halves[h],
                     None => lessons_per_week(&data[2 * h..=2 * h + 1], &[&subject]).is_some_and(|n| n <= 1),
                 };
-                let prev = match (half, prev_data) {
-                    (true, Some(d)) => d.marks_of(&subject),
+                let prev_refs = match (half, prev_data) {
+                    (true, Some(d)) => d.refs_of(&subject),
                     _ => Vec::new(),
                 };
+                let prev: Vec<u8> = prev_refs.iter().map(|r| r.v).collect();
                 let all: Vec<u8> = prev.iter().chain(&marks).copied().collect();
                 let avg = if all.is_empty() { 0.0 } else { all.iter().map(|&m| m as f32).sum::<f32>() / all.len() as f32 };
-                SubjectMarks { subject, marks, prev, half, avg }
+                SubjectMarks { subject, marks, mark_refs, prev, prev_refs, half, avg }
             })
             .collect();
         subjects.sort_by(|a, b| a.subject.to_lowercase().cmp(&b.subject.to_lowercase()));
@@ -1548,7 +1678,6 @@ pub fn run() {
         .user_agent(UA)
         .redirect(reqwest::redirect::Policy::none())
         .gzip(true)
-        .brotli(true)
         .pool_idle_timeout(Duration::from_secs(90))
         .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(25))
@@ -1565,6 +1694,7 @@ pub fn run() {
 
     builder
         .setup(move |app| {
+            cleanup_old_attachments(app.handle());
             app.manage(AppState {
                 client,
                 session: Mutex::new(None),
@@ -1582,6 +1712,8 @@ pub fn run() {
             fetch_quarters,
             fetch_attachments,
             open_attachment,
+            attachments_cache_size,
+            clear_attachments_cache,
             fetch_lesson_details,
             debug_api,
             fetch_new_marks,
